@@ -1,0 +1,9 @@
+{
+  "name": "RS Voice Call",
+  "short_name": "RS Call",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#f5b942",
+  "icons": []
+}
