@@ -1,0 +1,16 @@
+{
+  "name": "rs-voice-call",
+  "version": "1.0.0",
+  "description": "RS Voice Call",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "socket.io": "^4.8.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
