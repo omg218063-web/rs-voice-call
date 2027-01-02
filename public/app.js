@@ -1,89 +1,84 @@
-const USERS_KEY = "rs_vc_users_v2";
-const SESSION_KEY = "rs_vc_session_phone_v2";
+const DB_KEY = "rs_vc_theme_db_v1";
+const SESS_KEY = "rs_vc_theme_sess_v1";
 
-function getUsers() {
-  try { return JSON.parse(localStorage.getItem(USERS_KEY)) || {}; }
+function readDB() {
+  try { return JSON.parse(localStorage.getItem(DB_KEY)) || {}; }
   catch { return {}; }
 }
 
-function saveUsers(users) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
+function writeDB(db) {
+  localStorage.setItem(DB_KEY, JSON.stringify(db));
 }
 
-function getCurrentPhone() {
-  return localStorage.getItem(SESSION_KEY);
-}
-
-function getCurrentUser() {
-  const phone = getCurrentPhone();
+function getMe() {
+  const phone = localStorage.getItem(SESS_KEY);
   if (!phone) return null;
-  const users = getUsers();
-  return users[phone] || null;
+  const db = readDB();
+  return db[phone] || null;
 }
 
-function updateCurrentUser(user) {
-  const users = getUsers();
-  users[user.phone] = user;
-  saveUsers(users);
+function saveMe(user) {
+  const db = readDB();
+  db[user.phone] = user;
+  writeDB(db);
 }
 
-function makeCode() {
+function randCode() {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
 
-function initials(name) {
-  const p = (name || "U").trim().split(/\s+/);
-  return p.length > 1 ? (p[0][0] + p[1][0]).toUpperCase() : p[0].slice(0, 2).toUpperCase();
+function shortInitials(name) {
+  const parts = (name || "RS").trim().split(/\s+/);
+  return parts.length > 1 ? (parts[0][0] + parts[1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
 }
 
-// URL-এ ?ref= থাকলে অটো রেজিস্ট্রেশন ফর্ম খোলা (যাতে অন্যের আইডি না আসে)
-const params = new URLSearchParams(window.location.search);
-const refFromUrl = params.get("ref");
+// রেফারেল লিংক (?ref=) থাকলে পুরোনো সেশন ক্লিয়ার করে আলাদা রেজিস্ট্রেশন দেখাবে
+const urlParams = new URLSearchParams(window.location.search);
+const refCode = urlParams.get("ref");
 
-const authScreen = document.getElementById("authScreen");
-const appScreen = document.getElementById("appScreen");
-const registerForm = document.getElementById("registerForm");
+const authWrap = document.getElementById("authWrap");
+const appWrap = document.getElementById("appWrap");
+const regForm = document.getElementById("regForm");
 const loginForm = document.getElementById("loginForm");
-const authError = document.getElementById("authError");
+const authErr = document.getElementById("authErr");
 
-function showRegister() {
-  registerForm.style.display = "block";
+function showRegTab() {
+  regForm.style.display = "block";
   loginForm.style.display = "none";
-  document.getElementById("tabRegister").className = "btn btn-blue";
-  document.getElementById("tabLogin").className = "btn btn-soft";
+  document.getElementById("btnShowReg").className = "btn btn-yellow";
+  document.getElementById("btnShowLogin").className = "btn btn-soft";
 }
 
-function showLogin() {
-  registerForm.style.display = "none";
+function showLoginTab() {
+  regForm.style.display = "none";
   loginForm.style.display = "block";
-  document.getElementById("tabLogin").className = "btn btn-blue";
-  document.getElementById("tabRegister").className = "btn btn-soft";
+  document.getElementById("btnShowLogin").className = "btn btn-red";
+  document.getElementById("btnShowReg").className = "btn btn-soft";
 }
 
-document.getElementById("tabRegister").onclick = showRegister;
-document.getElementById("tabLogin").onclick = showLogin;
+document.getElementById("btnShowReg").onclick = showRegTab;
+document.getElementById("btnShowLogin").onclick = showLoginTab;
 
-if (refFromUrl) {
-  // রেফারেল লিংক দিয়ে ঢুকলে পুরোনো সেশন ক্লিয়ার করে নতুন রেজিস্ট্রেশন দেখাবে
-  localStorage.removeItem(SESSION_KEY);
-  document.getElementById("regRef").value = refFromUrl;
-  const banner = document.getElementById("refBanner");
-  banner.style.display = "block";
-  banner.textContent = `রেফারেল কোড ${refFromUrl} পাওয়া গেছে! নিজের আলাদা অ্যাকাউন্ট খুলুন।`;
-  showRegister();
+if (refCode) {
+  localStorage.removeItem(SESS_KEY);
+  document.getElementById("regRef").value = refCode;
+  const alertEl = document.getElementById("refAlert");
+  alertEl.style.display = "block";
+  alertEl.textContent = `রেফারেল কোড: ${refCode} — নিজের আলাদা রেজিস্ট্রেশন সম্পন্ন করুন।`;
+  showRegTab();
 }
 
-registerForm.onsubmit = (e) => {
+regForm.onsubmit = (e) => {
   e.preventDefault();
-  authError.textContent = "";
+  authErr.textContent = "";
   const name = document.getElementById("regName").value.trim();
   const phone = document.getElementById("regPhone").value.trim();
   const password = document.getElementById("regPass").value.trim();
   const referredBy = document.getElementById("regRef").value.trim();
 
-  const users = getUsers();
-  if (users[phone]) {
-    authError.textContent = "এই নম্বর দিয়ে আগেই অ্যাকাউন্ট খোলা আছে। লগইন করুন।";
+  const db = readDB();
+  if (db[phone]) {
+    authErr.textContent = "এই নম্বর দিয়ে আগেই আইডি খোলা আছে। লগইন করুন।";
     return;
   }
 
@@ -91,255 +86,400 @@ registerForm.onsubmit = (e) => {
     name,
     phone,
     password,
-    code: makeCode(),
+    code: randCode(),
     referredBy,
-    bio: "RS Voice Call ব্যবহার করছি।",
+    bio: "RS Voice Call • Family & Voice Rooms",
     avatar: "",
-    cover: "",
     bg: "",
     locked: false,
-    premium: true,
-    messages: [
-      { me: false, text: "স্বাগতম! আপনার আলাদা অ্যাকাউন্ট তৈরি হয়েছে।" }
+    myRooms: ["RS Family Room"],
+    rooms: [
+      { title: "ফ্যামিলি ভয়েস আড্ডা", cat: "Trending", members: 27 },
+      { title: "লুডু চ্যালেঞ্জ রুম", cat: "লুডু", members: 19 },
+      { title: "গেমিং ও ভয়েস স্কোয়াড", cat: "গেম", members: 42 },
+      { title: "উত্তরা নেয়ারবাই রুম", cat: "Nearby", members: 14 }
     ],
-    calls: []
+    contacts: [
+      { name: "Family Support", phone: "01951639460", status: "Online", note: "Audio call", time: "Today" }
+    ],
+    chats: {
+      "01951639460": [
+        { fromMe: false, text: "RS Voice Call-এ আপনাকে স্বাগতম!" }
+      ]
+    }
   };
 
-  users[phone] = newUser;
-  saveUsers(users);
-  localStorage.setItem(SESSION_KEY, phone);
-  if (refFromUrl) window.history.replaceState({}, "", window.location.pathname);
-  initApp();
+  db[phone] = newUser;
+  writeDB(db);
+  localStorage.setItem(SESS_KEY, phone);
+  if (refCode) window.history.replaceState({}, "", window.location.pathname);
+  boot();
 };
 
 loginForm.onsubmit = (e) => {
   e.preventDefault();
-  authError.textContent = "";
+  authErr.textContent = "";
   const phone = document.getElementById("loginPhone").value.trim();
   const password = document.getElementById("loginPass").value.trim();
-  const users = getUsers();
-  const user = users[phone];
-  if (!user || user.password !== password) {
-    authError.textContent = "নম্বর বা পাসওয়ার্ড ভুল হয়েছে।";
+  const db = readDB();
+  const u = db[phone];
+  if (!u || u.password !== password) {
+    authErr.textContent = "নম্বর বা পাসওয়ার্ড সঠিক নয়।";
     return;
   }
-  localStorage.setItem(SESSION_KEY, phone);
-  initApp();
+  localStorage.setItem(SESS_KEY, phone);
+  boot();
 };
 
-function initApp() {
-  const user = getCurrentUser();
-  if (!user) {
-    authScreen.style.display = "flex";
-    appScreen.style.display = "none";
+function boot() {
+  const u = getMe();
+  if (!u) {
+    authWrap.style.display = "flex";
+    appWrap.style.display = "none";
     return;
   }
-  authScreen.style.display = "none";
-  appScreen.style.display = "block";
-  renderProfile();
-  renderChat();
-  renderCalls();
+  authWrap.style.display = "none";
+  appWrap.style.display = "block";
+  renderAll();
 }
 
-function renderProfile() {
-  const u = getCurrentUser();
-  document.getElementById("topCode").textContent = u.code;
-  document.getElementById("profileCode").textContent = u.code;
-  document.getElementById("profileName").textContent = u.name;
-  document.getElementById("profilePhone").textContent = u.phone;
-  document.getElementById("profileBio").textContent = u.bio || "কোনো বায়ো দেওয়া হয়নি।";
-  document.getElementById("refLinkText").textContent = `${window.location.origin}/?ref=${u.code}`;
+let activeChatPhone = "01951639460";
+let selectedRoomCat = "Trending";
 
-  const av = document.getElementById("avatarBox");
-  if (u.avatar) { av.style.backgroundImage = `url("${u.avatar}")`; av.textContent = ""; }
-  else { av.style.backgroundImage = "none"; av.textContent = initials(u.name); }
-
-  const cv = document.getElementById("coverBox");
-  cv.style.backgroundImage = u.cover ? `url("${u.cover}")` : "linear-gradient(135deg,#16326b,#0c162d)";
-
+function renderAll() {
+  const u = getMe();
   document.body.style.backgroundImage = u.bg ? `url("${u.bg}")` : "none";
-  document.getElementById("lockBadge").textContent = u.locked ? "🔒 লকড" : "🔓 আনলকড";
-  document.getElementById("premiumBadge").style.display = u.premium ? "inline-block" : "none";
 
-  document.getElementById("setName").value = u.name;
-  document.getElementById("setBio").value = u.bio;
-  document.getElementById("setLock").checked = u.locked;
-  document.getElementById("setPremium").checked = u.premium;
+  document.getElementById("topName").textContent = u.name;
+  document.getElementById("topCode").textContent = u.code;
+  document.getElementById("meName").textContent = `⚡ ${u.name}`;
+  document.getElementById("meCode").textContent = u.code;
+  document.getElementById("mePhone").textContent = u.phone;
+  document.getElementById("meBio").textContent = u.bio || "";
+  document.getElementById("meShareShort").textContent = `ref=${u.code} ›`;
+
+  document.getElementById("editName").value = u.name;
+  document.getElementById("editBio").value = u.bio || "";
+
+  [document.getElementById("topAvatar"), document.getElementById("meAvatar")].forEach((el) => {
+    if (u.avatar) {
+      el.style.backgroundImage = `url("${u.avatar}")`;
+      el.textContent = "";
+    } else {
+      el.style.backgroundImage = "none";
+      el.textContent = shortInitials(u.name);
+    }
+  });
+
+  renderRecentAndContacts();
+  renderRooms();
+  renderChatBox();
 }
 
-function renderChat() {
-  const u = getCurrentUser();
-  const area = document.getElementById("chatArea");
-  area.innerHTML = u.messages.map(m =>
-    `<div class="bubble ${m.me ? "me" : "other"}">${m.text}</div>`
-  ).join("");
-  area.scrollTop = area.scrollHeight;
-}
+function renderRecentAndContacts() {
+  const u = getMe();
+  const recentEl = document.getElementById("recentList");
+  const contactEl = document.getElementById("contactListBox");
 
-document.getElementById("sendMsgBtn").onclick = () => {
-  const input = document.getElementById("chatInput");
-  const text = input.value.trim();
-  if (!text) return;
-  const u = getCurrentUser();
-  u.messages.push({ me: true, text });
-  updateCurrentUser(u);
-  input.value = "";
-  renderChat();
-};
+  const items = [
+    { name: `${u.name} (You)`, phone: u.phone, note: `Ref ID: ${u.code}`, time: "Now", status: "Online" },
+    ...u.contacts
+  ];
 
-function renderCalls() {
-  const u = getCurrentUser();
-  const el = document.getElementById("callList");
-  if (!u.calls.length) {
-    el.innerHTML = `<p style="color:var(--muted); font-size:13px; text-align:center; padding:18px 0;">এখনো কোনো কল লিস্ট নেই।</p>`;
-    return;
-  }
-  el.innerHTML = u.calls.map(c => `
-    <div class="call-item">
-      <div class="call-left">
-        <div class="mini-avatar">${initials(c.name || c.number)}</div>
-        <div class="call-info">
-          <strong>${c.name || c.number}</strong>
-          <span>${c.type} • ${c.time}</span>
+  recentEl.innerHTML = items.map((c) => `
+    <div class="row-item" onclick="openChatWith('${c.phone}','${c.name}')">
+      <div class="row-left">
+        <div class="av-md">${shortInitials(c.name)}</div>
+        <div class="row-meta">
+          <strong>${c.name}</strong>
+          <small>${c.note || c.status}</small>
         </div>
       </div>
-      <button class="call-btn-circle" onclick="makeCall('${c.number}','${c.name || c.number}','ভয়েস কল')">📞</button>
+      <div class="row-right">
+        <span class="time-lbl">${c.time || ""}</span>
+        <button class="call-ico-btn" onclick="event.stopPropagation(); placeCall('${c.phone}','${c.name}')">📞</button>
+      </div>
+    </div>
+  `).join("");
+
+  contactEl.innerHTML = items.map((c) => `
+    <div class="row-item">
+      <div class="row-left">
+        <div class="av-md">${shortInitials(c.name)}</div>
+        <div class="row-meta">
+          <strong>${c.name}</strong>
+          <small style="color:var(--yellow);">● ${c.status || "Online"}</small>
+        </div>
+      </div>
+      <button class="call-ico-btn" onclick="placeCall('${c.phone}','${c.name}')">📞</button>
     </div>
   `).join("");
 }
 
-window.makeCall = function (number, name, type) {
-  const u = getCurrentUser();
-  u.calls.unshift({
-    number,
-    name: name || number,
-    type,
+window.openChatWith = function (phone, name) {
+  activeChatPhone = phone;
+  document.getElementById("activeChatBox").style.display = "block";
+  document.getElementById("chatWithTitle").textContent = name;
+  renderChatBox();
+};
+
+function renderChatBox() {
+  const u = getMe();
+  const list = u.chats[activeChatPhone] || [];
+  const box = document.getElementById("chatMsgList");
+  box.innerHTML = list.length
+    ? list.map((m) => `<div class="msg ${m.fromMe ? "me" : "other"}">${m.text}</div>`).join("")
+    : `<div style="font-size:12px;color:var(--muted);">মেসেজ শুরু করুন।</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+
+document.getElementById("sendChatMsgBtn").onclick = () => {
+  const inp = document.getElementById("chatTextInput");
+  const txt = inp.value.trim();
+  if (!txt) return;
+  const u = getMe();
+  if (!u.chats[activeChatPhone]) u.chats[activeChatPhone] = [];
+  u.chats[activeChatPhone].push({ fromMe: true, text: txt });
+  saveMe(u);
+  inp.value = "";
+  renderChatBox();
+};
+
+document.getElementById("closeChatBoxBtn").onclick = () => {
+  document.getElementById("activeChatBox").style.display = "none";
+};
+
+document.getElementById("chatCallBtn").onclick = () => {
+  placeCall(activeChatPhone, document.getElementById("chatWithTitle").textContent);
+};
+
+window.placeCall = function (phone, name) {
+  const u = getMe();
+  u.contacts.unshift({
+    name: name || phone,
+    phone,
+    status: "Online",
+    note: "📞 Audio call",
     time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" })
   });
-  updateCurrentUser(u);
-  renderCalls();
-  alert(`${type} যাচ্ছে: ${name || number}`);
+  saveMe(u);
+  renderRecentAndContacts();
+  alert(`📞 কল সংযুক্ত হচ্ছে: ${name || phone}`);
 };
 
-document.getElementById("chatAudioBtn").onclick = () => makeCall("ফ্যামিলি", "ফ্যামিলি গ্রুপ", "ভয়েস কল");
-document.getElementById("chatVideoBtn").onclick = () => makeCall("ফ্যামিলি", "ফ্যামিলি গ্রুপ", "ভিডিও কল");
-
-// কোড সার্চ
-document.getElementById("searchBtn").onclick = () => {
-  const q = document.getElementById("searchInput").value.trim();
-  const box = document.getElementById("searchResult");
-  const users = Object.values(getUsers());
-  const found = users.find(x => x.code === q || x.phone === q);
-  if (!found) {
-    box.innerHTML = `<p style="color:#ff6b6b; font-size:13px;">এই কোড বা নম্বরে কোনো অ্যাকাউন্ট পাওয়া যায়নি।</p>`;
-    return;
-  }
-  box.innerHTML = `
-    <div class="call-item">
-      <div class="call-left">
-        <div class="mini-avatar">${initials(found.name)}</div>
-        <div class="call-info">
-          <strong>${found.name}</strong>
-          <span>কোড: ${found.code} ${found.locked ? "🔒 লকড" : ""}</span>
-        </div>
-      </div>
-      <button class="call-btn-circle" onclick="makeCall('${found.phone}','${found.name}','ভয়েস কল')">📞</button>
+function renderRooms() {
+  const u = getMe();
+  const strip = document.getElementById("myRoomStrip");
+  strip.innerHTML = `
+    <div class="room-card" id="createRoomCard">
+      <div style="font-size:24px; color:var(--yellow);">+</div>
+      <div>Create</div>
     </div>
+    ${u.myRooms.map((r) => `
+      <div class="room-card" onclick="alert('রুমে যুক্ত হয়েছেন: ${r}')">
+        <div style="font-size:20px;">🎙️</div>
+        <div style="color:var(--yellow); font-weight:700;">${r}</div>
+      </div>
+    `).join("")}
   `;
-};
+  document.getElementById("createRoomCard").onclick = () => {
+    const title = prompt("নতুন রুমের নাম লিখুন:");
+    if (!title) return;
+    const cur = getMe();
+    cur.myRooms.push(title.trim());
+    saveMe(cur);
+    renderRooms();
+  };
 
-// ডায়াল প্যাড
-const dialModal = document.getElementById("dialModal");
-const dialText = document.getElementById("dialText");
-let currentDial = "";
+  const filtered = u.rooms.filter((x) => x.cat === selectedRoomCat);
+  document.getElementById("roomListBox").innerHTML = filtered.map((x) => `
+    <div class="big-room-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong style="color:var(--yellow);">${x.title}</strong>
+        <span style="font-size:12px; color:var(--muted);">👤 ${x.members}</span>
+      </div>
+      <div style="margin-top:8px; display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-size:12px; color:var(--muted);">${x.cat}</span>
+        <button class="btn btn-purple" style="width:auto; padding:5px 12px; font-size:12px;" onclick="alert('রুমে যোগ দিয়েছেন: ${x.title}')">Join Room</button>
+      </div>
+    </div>
+  `).join("");
+}
 
-document.getElementById("fabDialBtn").onclick = () => { dialModal.classList.add("open"); };
-document.getElementById("closeDialBtn").onclick = () => { dialModal.classList.remove("open"); };
-document.getElementById("dialBackBtn").onclick = () => { currentDial = currentDial.slice(0, -1); dialText.textContent = currentDial; };
-document.getElementById("dialCallBtn").onclick = () => {
-  if (!currentDial) return;
-  dialModal.classList.remove("open");
-  makeCall(currentDial, currentDial, "ভয়েস কল");
-  currentDial = "";
-  dialText.textContent = "";
-};
-
-["1","2","3","4","5","6","7","8","9","*","0","#"].forEach(k => {
-  const b = document.createElement("button");
-  b.className = "key";
-  b.textContent = k;
-  b.onclick = () => { currentDial += k; dialText.textContent = currentDial; };
-  document.getElementById("keypadGrid").appendChild(b);
+document.querySelectorAll("#roomChips .chip").forEach((ch) => {
+  ch.onclick = () => {
+    document.querySelectorAll("#roomChips .chip").forEach((b) => b.classList.remove("active"));
+    ch.classList.add("active");
+    selectedRoomCat = ch.dataset.cat;
+    renderRooms();
+  };
 });
 
-// প্রোফাইল সেটিংস ও রেফারেল কপি
-document.getElementById("copyRefBtn").onclick = () => {
-  const txt = document.getElementById("refLinkText").textContent;
-  navigator.clipboard?.writeText(txt);
-  alert("রেফারেল লিংক কপি হয়েছে: " + txt);
+document.getElementById("subRoom").onclick = () => {
+  document.getElementById("subRoom").classList.add("active");
+  document.getElementById("subExplore").classList.remove("active");
+};
+document.getElementById("subExplore").onclick = () => {
+  document.getElementById("subExplore").classList.add("active");
+  document.getElementById("subRoom").classList.remove("active");
 };
 
-document.getElementById("openSettingsBtn").onclick = () => document.getElementById("settingsBox").classList.toggle("open");
-document.getElementById("quickLockBtn").onclick = () => {
-  const u = getCurrentUser();
-  u.locked = !u.locked;
-  updateCurrentUser(u);
-  renderProfile();
+// কন্ট্যাক্টস অ্যাকশন
+document.getElementById("menuNewContact").onclick = () => {
+  const name = prompt("কন্ট্যাক্টের নাম:");
+  const phone = prompt("ফোন নম্বর বা কোড:");
+  if (!name || !phone) return;
+  const u = getMe();
+  u.contacts.unshift({ name: name.trim(), phone: phone.trim(), status: "Online", note: "New contact", time: "Just now" });
+  saveMe(u);
+  renderRecentAndContacts();
 };
 
-function readFile(input, cb) {
-  const f = input.files && input.files[0];
+document.getElementById("menuNewGroup").onclick = () => {
+  const g = prompt("গ্রুপের নাম:");
+  if (!g) return;
+  const u = getMe();
+  u.myRooms.unshift(g.trim());
+  saveMe(u);
+  renderRooms();
+  alert("নতুন গ্রুপ তৈরি হয়েছে: " + g);
+};
+
+document.getElementById("menuCallHistory").onclick = () => {
+  alert(`মোট কল রেকর্ড: ${getMe().contacts.length} টি`);
+};
+document.getElementById("menuGroups").onclick = () => switchTab("tab-rooms");
+document.getElementById("menuChannels").onclick = () => alert("RS Voice Official Channel সক্রিয়।");
+document.getElementById("sortToggleBtn").onclick = () => renderRecentAndContacts();
+
+// প্রোফাইল ও সেটিংস
+function copyReferralLink() {
+  const u = getMe();
+  const link = `${window.location.origin}/?ref=${u.code}`;
+  navigator.clipboard?.writeText(link);
+  alert("রেফারেল লিংক কপি হয়েছে:\n" + link);
+}
+
+document.getElementById("topRefBadge").onclick = copyReferralLink;
+document.getElementById("meShare").onclick = copyReferralLink;
+document.getElementById("meOpenSettings").onclick = () => {
+  document.getElementById("meSettingsPanel").classList.toggle("open");
+};
+
+function fileToDataUrl(inp, cb) {
+  const f = inp.files && inp.files[0];
   if (!f) return cb(null);
   const r = new FileReader();
   r.onload = () => cb(r.result);
   r.readAsDataURL(f);
 }
 
-document.getElementById("saveSettingsBtn").onclick = () => {
-  const u = getCurrentUser();
-  u.name = document.getElementById("setName").value.trim() || u.name;
-  u.bio = document.getElementById("setBio").value.trim();
-  u.locked = document.getElementById("setLock").checked;
-  u.premium = document.getElementById("setPremium").checked;
+document.getElementById("saveMeSettingsBtn").onclick = () => {
+  const u = getMe();
+  u.name = document.getElementById("editName").value.trim() || u.name;
+  u.bio = document.getElementById("editBio").value.trim();
 
-  readFile(document.getElementById("setAvatar"), (av) => {
+  fileToDataUrl(document.getElementById("editAvatarFile"), (av) => {
     if (av) u.avatar = av;
-    readFile(document.getElementById("setCover"), (cv) => {
-      if (cv) u.cover = cv;
-      readFile(document.getElementById("setBg"), (bg) => {
-        if (bg) u.bg = bg;
-        updateCurrentUser(u);
-        renderProfile();
-        document.getElementById("settingsBox").classList.remove("open");
-      });
+    fileToDataUrl(document.getElementById("editBgFile"), (bg) => {
+      if (bg) u.bg = bg;
+      saveMe(u);
+      renderAll();
+      document.getElementById("meSettingsPanel").classList.remove("open");
     });
   });
 };
 
-document.getElementById("clearBgBtn").onclick = () => {
-  const u = getCurrentUser();
+document.getElementById("clearMeBgBtn").onclick = () => {
+  const u = getMe();
   u.bg = "";
-  updateCurrentUser(u);
-  renderProfile();
+  saveMe(u);
+  renderAll();
 };
 
-document.getElementById("logoutBtn").onclick = () => {
-  localStorage.removeItem(SESSION_KEY);
-  initApp();
+document.getElementById("doLogoutBtn").onclick = () => {
+  localStorage.removeItem(SESS_KEY);
+  boot();
 };
 
-document.getElementById("ringtoneBtn").onclick = () => alert("রিংটোন সক্রিয় আছে।");
+document.getElementById("meSwitchAcc").onclick = () => {
+  localStorage.removeItem(SESS_KEY);
+  showLoginTab();
+  boot();
+};
 
-// নেভিগেশন
-document.querySelectorAll(".nav-btn").forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    const target = btn.dataset.page;
-    document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
-    document.getElementById(target).classList.add("active");
-    document.getElementById("fabDialBtn").style.display = target === "page-calls" ? "block" : "none";
-  };
+document.getElementById("meSecurity").onclick = () => {
+  const u = getMe();
+  u.locked = !u.locked;
+  saveMe(u);
+  alert(u.locked ? "প্রোফাইল সিকিউরিটি লক চালু হয়েছে।" : "প্রোফাইল লক বন্ধ করা হয়েছে।");
+};
+
+document.getElementById("meMarket").onclick = () => alert("RS Marketplace শীঘ্রই আসছে।");
+document.getElementById("meVoice").onclick = () => switchTab("tab-rooms");
+document.getElementById("mePremium").onclick = () => alert("RS Premium Gold & Purple ব্যাজ সক্রিয় আছে।");
+document.getElementById("meFiles").onclick = () => alert("My Files সেকশন প্রস্তুত।");
+document.getElementById("meBubble").onclick = () => alert("iBubble ফ্লোটিং চ্যাট সক্রিয়।");
+document.getElementById("meHelp").onclick = () => alert("সাপোর্টের জন্য RS Voice Call ফ্যামিলি কোডে মেসেজ করুন।");
+
+document.getElementById("addStoryBtn").onclick = () => {
+  const st = prompt("আপনার Story স্ট্যাটাস লিখুন:");
+  if (!st) return;
+  const u = getMe();
+  u.bio = `✨ ${st.trim()}`;
+  saveMe(u);
+  renderAll();
+};
+
+document.getElementById("openDiscoverBtn").onclick = () => switchTab("tab-rooms");
+
+// ডায়াল প্যাড ও কোড সার্চ
+const dialModal = document.getElementById("dialModal");
+const dialNumberView = document.getElementById("dialNumberView");
+let dialBuf = "";
+
+["1","2","3","4","5","6","7","8","9","*","0","#"].forEach((k) => {
+  const b = document.createElement("button");
+  b.className = "key";
+  b.textContent = k;
+  b.onclick = () => { dialBuf += k; dialNumberView.textContent = dialBuf; };
+  document.getElementById("dialPadKeys").appendChild(b);
 });
 
-initApp();
+document.getElementById("openDialPadBtn").onclick = () => dialModal.classList.add("open");
+document.getElementById("dialCloseBtn").onclick = () => dialModal.classList.remove("open");
+document.getElementById("dialDelBtn").onclick = () => { dialBuf = dialBuf.slice(0, -1); dialNumberView.textContent = dialBuf; };
+document.getElementById("dialCallNowBtn").onclick = () => {
+  if (!dialBuf) return;
+  dialModal.classList.remove("open");
+  placeCall(dialBuf, dialBuf);
+  dialBuf = "";
+  dialNumberView.textContent = "";
+};
+
+document.getElementById("openCodeSearchBtn").onclick = () => {
+  const q = prompt("ফ্যামিলি কোড বা নম্বর দিয়ে খুঁজুন:");
+  if (!q) return;
+  const db = Object.values(readDB());
+  const match = db.find((x) => x.code === q.trim() || x.phone === q.trim());
+  if (match) {
+    openChatWith(match.phone, match.name);
+    switchTab("tab-chats");
+  } else {
+    alert("এই কোড বা নম্বরে কোনো ইউজার পাওয়া যায়নি।");
+  }
+};
+
+// ট্যাব নেভিগেশন
+function switchTab(tabId) {
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === tabId));
+}
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.onclick = () => switchTab(btn.dataset.tab);
+});
+
+document.getElementById("openProfileBtn").onclick = () => switchTab("tab-me");
+
+boot();
