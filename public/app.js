@@ -1,5 +1,6 @@
 const socket = io();
 const SESSION_PHONE_KEY = "rs_vc_live_phone";
+const SAVED_PHONE_KEY = "rs_vc_saved_phone";
 
 let me = null;
 let myGroups = [];
@@ -25,6 +26,21 @@ const SONGS = [
   { id: "piano", title: "Midnight Piano", notes: [392.0, 493.88, 587.33, 493.88] },
   { id: "pulse", title: "Desi Pulse", notes: [466.16, 587.33, 698.46, 587.33] }
 ];
+
+// ফোনের শাটার / ব্রাউজার নোটিফিকেশন পারমিশন
+function requestShutterPermission() {
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission().catch(() => {});
+  }
+}
+
+function showShutterNotification(title, body) {
+  if ("Notification" in window && Notification.permission === "granted") {
+    try {
+      new Notification(title || "RS Voice Call", { body: body || "নতুন আপডেট এসেছে" });
+    } catch (_) {}
+  }
+}
 
 // সাউন্ড ও রিংটোন
 let audioCtx = null;
@@ -114,7 +130,7 @@ function formatPresenceText(userObj) {
   return `${months} মাস আগে অফলাইন`;
 }
 
-// ছবি দ্রুত কমপ্রেস করে সাইজ কমানো (প্রোফাইল ও কভার দ্রুত সেভ হওয়ার জন্য)
+// ছবি দ্রুত কমপ্রেস করা
 function compressImageFile(file, maxW = 640, quality = 0.72) {
   return new Promise((resolve, reject) => {
     if (!file) return resolve("");
@@ -138,7 +154,7 @@ function compressImageFile(file, maxW = 640, quality = 0.72) {
   });
 }
 
-// রেফারেল কোড
+// রেফারেল কোড ও অটো-লগইন রিলোড সিস্টেম
 const refCode = new URLSearchParams(window.location.search).get("ref");
 if (refCode) {
   sessionStorage.removeItem(SESSION_PHONE_KEY);
@@ -146,6 +162,16 @@ if (refCode) {
   const b = document.getElementById("refNotice");
   b.style.display = "block";
   b.textContent = `রেফারেল কোড: ${refCode} — নিজের আলাদা রেজিস্ট্রেশন করুন।`;
+} else {
+  const rememberedPhone = localStorage.getItem(SAVED_PHONE_KEY) || sessionStorage.getItem(SESSION_PHONE_KEY);
+  if (rememberedPhone) {
+    fetch(`/api/search?q=${encodeURIComponent(rememberedPhone)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.user) enterApp(d.user);
+      })
+      .catch(() => {});
+  }
 }
 
 document.getElementById("showRegBtn").onclick = () => {
@@ -160,6 +186,7 @@ document.getElementById("showLoginBtn").onclick = () => {
 document.getElementById("registerForm").onsubmit = async (e) => {
   e.preventDefault();
   ensureAudio();
+  requestShutterPermission();
   const res = await fetch("/api/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -178,6 +205,7 @@ document.getElementById("registerForm").onsubmit = async (e) => {
 document.getElementById("loginForm").onsubmit = async (e) => {
   e.preventDefault();
   ensureAudio();
+  requestShutterPermission();
   const res = await fetch("/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -193,19 +221,29 @@ document.getElementById("loginForm").onsubmit = async (e) => {
 
 function enterApp(user) {
   me = user;
+  localStorage.setItem(SAVED_PHONE_KEY, user.phone);
   sessionStorage.setItem(SESSION_PHONE_KEY, user.phone);
+  requestShutterPermission();
   document.getElementById("authScreen").style.display = "none";
   document.getElementById("appScreen").style.display = "block";
   socket.emit("auth:registerSocket", user.phone);
   renderAll();
 }
 
+socket.on("connect", () => {
+  if (me && me.phone) socket.emit("auth:registerSocket", me.phone);
+});
+
 socket.on("user:sync", (u) => { me = u; renderAll(); });
 socket.on("groups:sync", (g) => { myGroups = g || []; renderRooms(); });
 socket.on("stories:sync", (st) => { visibleStories = st || []; renderStoryStrip(); renderStoriesFeed(); });
-socket.on("system:alert", ({ type, sound, text }) => {
+
+socket.on("system:alert", ({ type, sound, title, text }) => {
   if (sound === "notify") notifySound();
   toast(text, type === "error");
+  if (type === "notify") {
+    showShutterNotification(title || "RS Voice Call", text);
+  }
 });
 
 function initials(n) {
@@ -547,18 +585,29 @@ socket.on("profile:result", ({ ok, message, reason }) => {
   }
 });
 
-// চ্যাট স্ক্রিন + গ্যালারি ছবি + কল লগ
+// মেসেজ স্ট্যাটাস: ১টা টিক (✓), ডাবল টিক (✓✓), ওপেন/সিন হলে গোল (◯)
 function markText(s) {
   if (s === "failed") return "• (যায় নাই)";
   if (s === "sent") return "✓";
-  if (s === "delivered") return "◯ ▲";
-  if (s === "seen") return "◯ ▲ ✓✓";
+  if (s === "delivered") return "✓✓";
+  if (s === "seen") return "◯ ✓✓";
   return "✓";
 }
+
+socket.on("msg:seenUpdate", ({ peerPhone }) => {
+  if (me && me.messages && me.messages[peerPhone]) {
+    me.messages[peerPhone].forEach((m) => {
+      if (m.from === me.phone) m.status = "seen";
+    });
+    if (activePeerPhone === peerPhone) renderChatBody();
+  }
+});
 
 window.openChat = async (peerPhone) => {
   activePeerPhone = peerPhone;
   activeGroupId = null;
+  socket.emit("chat:activePeer", { myPhone: me.phone, peerPhone });
+
   document.getElementById("chatScreen").classList.add("open");
   document.getElementById("chatTopName").textContent = peerPhone;
   document.getElementById("chatTopSub").textContent = "লোড হচ্ছে...";
@@ -630,7 +679,6 @@ document.getElementById("chatSendBtn").onclick = () => {
   inp.value = "";
 };
 
-// গ্যালারি থেকে বন্ধুকে ছবি পাঠানো
 async function sendGalleryImage(file) {
   if (!file || !activePeerPhone) return;
   const b64 = await compressImageFile(file, 720, 0.75);
@@ -662,6 +710,7 @@ socket.on("msg:incoming", ({ peerPhone, msg }) => {
 });
 
 document.getElementById("chatBackBtn").onclick = () => {
+  socket.emit("chat:activePeer", { myPhone: me.phone, peerPhone: null });
   document.getElementById("chatScreen").classList.remove("open");
   activePeerPhone = null;
   activeGroupId = null;
@@ -736,7 +785,7 @@ window.runGroupSession = async (groupId, mode) => {
   }
 };
 
-// অডিও ও ভিডিও কল UI + টাইমার + মিউট/স্পিকার/ক্যামেরা
+// অডিও ও ভিডিও কল UI + টাইমার
 function openCallScreenUI({ mode, peerName, peerAvatar, status }) {
   activeCallType = mode;
   const modal = document.getElementById("callModal");
@@ -805,6 +854,7 @@ window.makeCall = async (toPhone, callType) => {
 socket.on("call:ringing", ({ fromPhone, fromName, fromAvatar, callType, offer }) => {
   incomingOfferData = { fromPhone, callType, offer };
   startRing();
+  showShutterNotification(fromName || fromPhone, callType === "video" ? "🎥 ইনকামিং ভিডিও কল..." : "📞 ইনকামিং অডিও কল...");
   openCallScreenUI({
     mode: callType,
     peerName: fromName || fromPhone,
@@ -866,7 +916,6 @@ document.getElementById("hangupCallBtn").onclick = () => {
 };
 socket.on("call:ended", () => stopCallUI(true));
 
-// Mic Mute / Unmute, Speaker, Switch Camera, Close Camera
 document.getElementById("toggleMicBtn").onclick = () => {
   if (!mediaStream) return;
   micMuted = !micMuted;
@@ -923,5 +972,10 @@ document.getElementById("shareRow").onclick = () => {
   notifySound();
   toast("রেফারেল লিংক কপি হয়েছে।");
 };
-document.getElementById("switchAccRow").onclick = () => { sessionStorage.removeItem(SESSION_PHONE_KEY); location.reload(); };
-document.getElementById("logoutRow").onclick = () => { sessionStorage.removeItem(SESSION_PHONE_KEY); location.reload(); };
+function clearSavedSessionAndReload() {
+  localStorage.removeItem(SAVED_PHONE_KEY);
+  sessionStorage.removeItem(SESSION_PHONE_KEY);
+  location.reload();
+}
+document.getElementById("switchAccRow").onclick = clearSavedSessionAndReload;
+document.getElementById("logoutRow").onclick = clearSavedSessionAndReload;
