@@ -1,3 +1,4 @@
+const fs = require("fs");
 const path = require("path");
 const express = require("express");
 const http = require("http");
@@ -8,15 +9,71 @@ const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
 const PORT = process.env.PORT || 3000;
+const DATA_DIR = path.join(__dirname, "data");
+const STORE_FILE = path.join(DATA_DIR, "store.json");
 
-app.use(express.json({ limit: "20mb" }));
+app.use(express.json({ limit: "25mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-const users = new Map();          // phone -> user record
-const socketsByPhone = new Map();   // phone -> socket.id
-const activeChatByPhone = new Map();// phone -> peerPhone (বর্তমানে কোন চ্যাট বক্স খোলা আছে)
-const groups = new Map();         // groupId -> group record
-const stories = [];               // [{ id, ownerPhone, ownerName, ownerAvatar, text, image, song, time, createdAt }]
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+const users = new Map();           // phone -> user record
+const socketsByPhone = new Map();    // phone -> socket.id
+const activeChatByPhone = new Map(); // phone -> peerPhone
+const groups = new Map();          // groupId -> group record
+let stories = [];                    // story list
+
+function loadPersistedData() {
+  if (!fs.existsSync(STORE_FILE)) return;
+  try {
+    const raw = fs.readFileSync(STORE_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.users)) {
+      parsed.users.forEach((u) => {
+        if (u && u.phone) {
+          users.set(u.phone, {
+            ...u,
+            friends: Array.isArray(u.friends) ? u.friends : [],
+            incomingRequests: Array.isArray(u.incomingRequests) ? u.incomingRequests : [],
+            outgoingRequests: Array.isArray(u.outgoingRequests) ? u.outgoingRequests : [],
+            messages: u.messages && typeof u.messages === "object" ? u.messages : {}
+          });
+        }
+      });
+    }
+    if (Array.isArray(parsed.groups)) {
+      parsed.groups.forEach((g) => {
+        if (g && g.id) groups.set(g.id, g);
+      });
+    }
+    if (Array.isArray(parsed.stories)) {
+      stories = parsed.stories;
+    }
+  } catch (err) {
+    console.error("Failed to load persisted store:", err.message);
+  }
+}
+
+let saveTimer = null;
+function savePersistedData() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const payload = {
+        users: [...users.values()],
+        groups: [...groups.values()],
+        stories
+      };
+      fs.writeFileSync(STORE_FILE, JSON.stringify(payload), "utf8");
+    } catch (err) {
+      console.error("Failed to save persisted store:", err.message);
+    }
+  }, 150);
+}
+
+loadPersistedData();
 
 function makeCode() {
   let code = String(Math.floor(100000 + Math.random() * 900000));
@@ -93,6 +150,7 @@ app.post("/api/register", (req, res) => {
   };
 
   users.set(p, u);
+  savePersistedData();
   return res.json({ user: publicUser(u) });
 });
 
@@ -105,6 +163,7 @@ app.post("/api/login", (req, res) => {
     });
   }
   u.lastSeen = Date.now();
+  savePersistedData();
   return res.json({ user: publicUser(u) });
 });
 
@@ -131,13 +190,13 @@ io.on("connection", (socket) => {
     socketsByPhone.set(phone, socket.id);
     const u = users.get(phone);
     u.lastSeen = Date.now();
+    savePersistedData();
 
     socket.emit("user:sync", publicUser(u));
     socket.emit("stories:sync", getVisibleStories(phone));
     emitGroupsToMember(phone);
   });
 
-  // কোন চ্যাট স্ক্রিনে ঢুকলে বা বের হলে সিন আপডেট
   socket.on("chat:activePeer", ({ myPhone, peerPhone }) => {
     if (!myPhone) return;
     if (peerPhone) {
@@ -159,6 +218,7 @@ io.on("connection", (socket) => {
             }
           });
         }
+        savePersistedData();
         const peerSock = socketsByPhone.get(peerPhone);
         if (changed && peerSock) {
           io.to(peerSock).emit("msg:seenUpdate", { peerPhone: myPhone });
@@ -169,7 +229,6 @@ io.on("connection", (socket) => {
     }
   });
 
-  // প্রোফাইল ও কভার সেভ
   socket.on("profile:save", ({ phone, name, bio, avatar, cover }) => {
     const u = users.get(phone);
     if (!u) {
@@ -192,6 +251,7 @@ io.on("connection", (socket) => {
     if (typeof avatar === "string" && avatar.length > 0) u.avatar = avatar;
     if (typeof cover === "string" && cover.length > 0) u.cover = cover;
     u.lastSeen = Date.now();
+    savePersistedData();
 
     socket.emit("user:sync", publicUser(u));
     socket.emit("profile:result", {
@@ -200,7 +260,6 @@ io.on("connection", (socket) => {
     });
   });
 
-  // ফ্রেন্ড রিকোয়েস্ট
   socket.on("friend:sendReq", ({ fromPhone, targetPhone }) => {
     const fromU = users.get(fromPhone);
     const toU = users.get(targetPhone);
@@ -218,6 +277,7 @@ io.on("connection", (socket) => {
     }
     if (!fromU.outgoingRequests.includes(targetPhone)) fromU.outgoingRequests.push(targetPhone);
     if (!toU.incomingRequests.includes(fromPhone)) toU.incomingRequests.push(fromPhone);
+    savePersistedData();
 
     socket.emit("user:sync", publicUser(fromU));
     socket.emit("system:alert", {
@@ -250,6 +310,7 @@ io.on("connection", (socket) => {
       if (!me.friends.includes(requesterPhone)) me.friends.push(requesterPhone);
       if (!reqU.friends.includes(myPhone)) reqU.friends.push(myPhone);
     }
+    savePersistedData();
 
     socket.emit("user:sync", publicUser(me));
     socket.emit("system:alert", {
@@ -272,7 +333,6 @@ io.on("connection", (socket) => {
     emitStoriesToRelevant(myPhone);
   });
 
-  // মেসেজ ও গ্যালারি ছবি পাঠানো
   socket.on("msg:send", ({ tempId, fromPhone, toPhone, text, image }) => {
     const sender = users.get(fromPhone);
     const receiver = users.get(toPhone);
@@ -289,8 +349,6 @@ io.on("connection", (socket) => {
     const time = new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" });
     const recSock = socketsByPhone.get(toPhone);
     const receiverInThisChat = activeChatByPhone.get(toPhone) === fromPhone;
-
-    // রিসিভার অনলাইনে না থাকলে বা অফলাইনে থাকলে 'sent' (✓), অনলাইনে থাকলে 'delivered' (✓✓), চ্যাট খুললে 'seen' (◯)
     const status = receiverInThisChat ? "seen" : (recSock ? "delivered" : "sent");
 
     const msgObj = {
@@ -308,6 +366,7 @@ io.on("connection", (socket) => {
     if (!receiver.messages[fromPhone]) receiver.messages[fromPhone] = [];
     sender.messages[toPhone].push(msgObj);
     receiver.messages[fromPhone].push(msgObj);
+    savePersistedData();
 
     socket.emit("msg:delivered", { peerPhone: toPhone, msg: msgObj });
     if (recSock) {
@@ -321,7 +380,6 @@ io.on("connection", (socket) => {
     }
   });
 
-  // চ্যাট বক্সে কল লগ
   socket.on("call:log", ({ fromPhone, toPhone, callType, summary }) => {
     const a = users.get(fromPhone);
     const b = users.get(toPhone);
@@ -341,13 +399,13 @@ io.on("connection", (socket) => {
     if (!b.messages[fromPhone]) b.messages[fromPhone] = [];
     a.messages[toPhone].push(logMsg);
     b.messages[fromPhone].push(logMsg);
+    savePersistedData();
 
     socket.emit("msg:incoming", { peerPhone: toPhone, msg: logMsg });
     const bSock = socketsByPhone.get(toPhone);
     if (bSock) io.to(bSock).emit("msg:incoming", { peerPhone: fromPhone, msg: logMsg });
   });
 
-  // স্টোরি পোস্ট
   socket.on("story:create", ({ ownerPhone, text, image, song }) => {
     const owner = users.get(ownerPhone);
     if (!owner) return;
@@ -362,6 +420,7 @@ io.on("connection", (socket) => {
       time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" }),
       createdAt: Date.now()
     });
+    savePersistedData();
     emitStoriesToRelevant(ownerPhone);
     socket.emit("system:alert", {
       type: "success",
@@ -370,7 +429,6 @@ io.on("connection", (socket) => {
     });
   });
 
-  // গ্রুপ তৈরি
   socket.on("group:create", ({ ownerPhone, name, memberPhones }) => {
     const gName = (name || "").trim();
     const owner = users.get(ownerPhone);
@@ -392,6 +450,7 @@ io.on("connection", (socket) => {
       messages: []
     };
     groups.set(gId, grp);
+    savePersistedData();
 
     validMembers.forEach((mPhone) => emitGroupsToMember(mPhone));
     socket.emit("system:alert", {
@@ -414,13 +473,13 @@ io.on("connection", (socket) => {
       time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" })
     };
     grp.messages.push(msgObj);
+    savePersistedData();
     grp.members.forEach((p) => {
       const sid = socketsByPhone.get(p);
       if (sid) io.to(sid).emit("group:msgNew", { groupId, msg: msgObj });
     });
   });
 
-  // কল ও ভিডিও কল সিগন্যালিং
   socket.on("call:start", ({ fromPhone, toPhone, callType, offer }) => {
     const sender = users.get(fromPhone);
     const receiver = users.get(toPhone);
@@ -480,7 +539,10 @@ io.on("connection", (socket) => {
       socketsByPhone.delete(p);
       activeChatByPhone.delete(p);
       const u = users.get(p);
-      if (u) u.lastSeen = Date.now();
+      if (u) {
+        u.lastSeen = Date.now();
+        savePersistedData();
+      }
     }
   });
 });
