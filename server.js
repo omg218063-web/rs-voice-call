@@ -12,10 +12,11 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: "20mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-const users = new Map();        // phone -> user record
-const socketsByPhone = new Map(); // phone -> socket.id
-const groups = new Map();       // groupId -> group record
-const stories = [];             // [{ id, ownerPhone, ownerName, ownerAvatar, text, image, song, time, createdAt }]
+const users = new Map();          // phone -> user record
+const socketsByPhone = new Map();   // phone -> socket.id
+const activeChatByPhone = new Map();// phone -> peerPhone (বর্তমানে কোন চ্যাট বক্স খোলা আছে)
+const groups = new Map();         // groupId -> group record
+const stories = [];               // [{ id, ownerPhone, ownerName, ownerAvatar, text, image, song, time, createdAt }]
 
 function makeCode() {
   let code = String(Math.floor(100000 + Math.random() * 900000));
@@ -136,6 +137,38 @@ io.on("connection", (socket) => {
     emitGroupsToMember(phone);
   });
 
+  // কোন চ্যাট স্ক্রিনে ঢুকলে বা বের হলে সিন আপডেট
+  socket.on("chat:activePeer", ({ myPhone, peerPhone }) => {
+    if (!myPhone) return;
+    if (peerPhone) {
+      activeChatByPhone.set(myPhone, peerPhone);
+      const meU = users.get(myPhone);
+      const peerU = users.get(peerPhone);
+      if (meU && peerU && peerU.messages && peerU.messages[myPhone]) {
+        let changed = false;
+        peerU.messages[myPhone].forEach((m) => {
+          if (m.from === peerPhone && m.to === myPhone && m.status !== "seen") {
+            m.status = "seen";
+            changed = true;
+          }
+        });
+        if (meU.messages && meU.messages[peerPhone]) {
+          meU.messages[peerPhone].forEach((m) => {
+            if (m.from === peerPhone && m.to === myPhone && m.status !== "seen") {
+              m.status = "seen";
+            }
+          });
+        }
+        const peerSock = socketsByPhone.get(peerPhone);
+        if (changed && peerSock) {
+          io.to(peerSock).emit("msg:seenUpdate", { peerPhone: myPhone });
+        }
+      }
+    } else {
+      activeChatByPhone.delete(myPhone);
+    }
+  });
+
   // প্রোফাইল ও কভার সেভ
   socket.on("profile:save", ({ phone, name, bio, avatar, cover }) => {
     const u = users.get(phone);
@@ -199,7 +232,8 @@ io.on("connection", (socket) => {
       io.to(tSock).emit("system:alert", {
         type: "notify",
         sound: "notify",
-        text: `নতুন ফ্রেন্ড রিকোয়েস্ট: ${fromU.name} (${fromPhone})`
+        title: "নতুন ফ্রেন্ড রিকোয়েস্ট",
+        text: `${fromU.name} (${fromPhone}) আপনাকে ফ্রেন্ড রিকোয়েস্ট পাঠিয়েছে`
       });
     }
   });
@@ -230,6 +264,7 @@ io.on("connection", (socket) => {
       io.to(rSock).emit("system:alert", {
         type: "notify",
         sound: "notify",
+        title: "ফ্রেন্ড রিকোয়েস্ট আপডেট",
         text: accept ? `${me.name} আপনার ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করেছে!` : `${me.name} রিকোয়েস্ট বাতিল করেছে।`
       });
       emitStoriesToRelevant(requesterPhone);
@@ -253,6 +288,11 @@ io.on("connection", (socket) => {
     const msgId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const time = new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" });
     const recSock = socketsByPhone.get(toPhone);
+    const receiverInThisChat = activeChatByPhone.get(toPhone) === fromPhone;
+
+    // রিসিভার অনলাইনে না থাকলে বা অফলাইনে থাকলে 'sent' (✓), অনলাইনে থাকলে 'delivered' (✓✓), চ্যাট খুললে 'seen' (◯)
+    const status = receiverInThisChat ? "seen" : (recSock ? "delivered" : "sent");
+
     const msgObj = {
       id: msgId,
       tempId,
@@ -261,7 +301,7 @@ io.on("connection", (socket) => {
       text: text || "",
       image: image || "",
       time,
-      status: recSock ? "delivered" : "sent"
+      status
     };
 
     if (!sender.messages[toPhone]) sender.messages[toPhone] = [];
@@ -275,12 +315,13 @@ io.on("connection", (socket) => {
       io.to(recSock).emit("system:alert", {
         type: "notify",
         sound: "notify",
-        text: `${sender.name}: ${text ? text : "📷 ছবি পাঠিয়েছেন"}`
+        title: sender.name,
+        text: text ? text : "📷 একটি ছবি পাঠিয়েছেন"
       });
     }
   });
 
-  // চ্যাট বক্সে কল লগ (কত সেকেন্ড কথা হয়েছে)
+  // চ্যাট বক্সে কল লগ
   socket.on("call:log", ({ fromPhone, toPhone, callType, summary }) => {
     const a = users.get(fromPhone);
     const b = users.get(toPhone);
@@ -306,7 +347,7 @@ io.on("connection", (socket) => {
     if (bSock) io.to(bSock).emit("msg:incoming", { peerPhone: fromPhone, msg: logMsg });
   });
 
-  // স্টোরি পোস্ট (গানসহ)
+  // স্টোরি পোস্ট
   socket.on("story:create", ({ ownerPhone, text, image, song }) => {
     const owner = users.get(ownerPhone);
     if (!owner) return;
@@ -329,7 +370,7 @@ io.on("connection", (socket) => {
     });
   });
 
-  // গ্রুপ / রুম তৈরি
+  // গ্রুপ তৈরি
   socket.on("group:create", ({ ownerPhone, name, memberPhones }) => {
     const gName = (name || "").trim();
     const owner = users.get(ownerPhone);
@@ -379,7 +420,7 @@ io.on("connection", (socket) => {
     });
   });
 
-  // WebRTC কল ও ভিডিও কল সিগন্যালিং
+  // কল ও ভিডিও কল সিগন্যালিং
   socket.on("call:start", ({ fromPhone, toPhone, callType, offer }) => {
     const sender = users.get(fromPhone);
     const receiver = users.get(toPhone);
@@ -437,6 +478,7 @@ io.on("connection", (socket) => {
     const p = socket.data.phone;
     if (p) {
       socketsByPhone.delete(p);
+      activeChatByPhone.delete(p);
       const u = users.get(p);
       if (u) u.lastSeen = Date.now();
     }
