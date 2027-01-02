@@ -12,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
 
-app.use(express.json({ limit: "60mb" }));
+app.use(express.json({ limit: "35mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -55,7 +55,7 @@ function loadPersistedData() {
       });
     }
     if (Array.isArray(parsed.stories)) {
-      stories = parsed.stories.map((s) => ({
+      stories = parsed.stories.slice(-40).map((s) => ({
         ...s,
         likes: Array.isArray(s.likes) ? s.likes : [],
         comments: Array.isArray(s.comments) ? s.comments : []
@@ -74,13 +74,13 @@ function savePersistedData() {
       const payload = {
         users: [...users.values()],
         groups: [...groups.values()],
-        stories
+        stories: stories.slice(-40)
       };
       fs.writeFileSync(STORE_FILE, JSON.stringify(payload), "utf8");
     } catch (err) {
       console.error("Failed to save persisted store:", err.message);
     }
-  }, 100);
+  }, 80);
 }
 
 loadPersistedData();
@@ -133,14 +133,10 @@ app.post("/api/register", (req, res) => {
   const pw = (password || "").trim();
 
   if (!n || !p || !pw) {
-    return res.status(400).json({
-      error: "নাম, ফোন নম্বর ও পাসওয়ার্ড সবগুলো দিন।"
-    });
+    return res.status(400).json({ error: "নাম, ফোন নম্বর ও পাসওয়ার্ড সবগুলো দিন।" });
   }
   if (users.has(p)) {
-    return res.status(409).json({
-      error: `এই নম্বর (${p}) দিয়ে আগেই অ্যাকাউন্ট আছে। লগইন করুন।`
-    });
+    return res.status(409).json({ error: `এই নম্বর (${p}) দিয়ে আগেই অ্যাকাউন্ট আছে। লগইন করুন।` });
   }
 
   const u = {
@@ -168,9 +164,7 @@ app.post("/api/login", (req, res) => {
   const { phone, password } = req.body || {};
   const u = users.get((phone || "").trim());
   if (!u || u.password !== (password || "").trim()) {
-    return res.status(401).json({
-      error: "ফোন নম্বর বা পাসওয়ার্ড ভুল হয়েছে। সঠিক তথ্য দিন।"
-    });
+    return res.status(401).json({ error: "ফোন নম্বর বা পাসওয়ার্ড ভুল হয়েছে। সঠিক তথ্য দিন।" });
   }
   u.lastSeen = Date.now();
   savePersistedData();
@@ -180,15 +174,11 @@ app.post("/api/login", (req, res) => {
 app.get("/api/search", (req, res) => {
   const q = (req.query.q || "").trim();
   if (!q) {
-    return res.status(400).json({
-      error: "ফোন নম্বর বা ৬ ডিজিটের কোড লিখুন।"
-    });
+    return res.status(400).json({ error: "ফোন নম্বর বা ৬ ডিজিটের কোড লিখুন।" });
   }
   const found = [...users.values()].find((u) => u.phone === q || u.code === q);
   if (!found) {
-    return res.status(404).json({
-      error: `"${q}" নম্বর বা কোডে কোনো ইউজার পাওয়া যায়নি।`
-    });
+    return res.status(404).json({ error: `"${q}" নম্বর বা কোডে কোনো ইউজার পাওয়া যায়নি।` });
   }
   return res.json({ user: publicUser(found) });
 });
@@ -242,17 +232,11 @@ io.on("connection", (socket) => {
   socket.on("profile:save", ({ phone, name, bio, avatar, cover }) => {
     const u = users.get(phone);
     if (!u) {
-      socket.emit("profile:result", {
-        ok: false,
-        reason: "অ্যাকাউন্ট পাওয়া যায়নি। আবার লগইন করুন।"
-      });
+      socket.emit("profile:result", { ok: false, reason: "অ্যাকাউন্ট পাওয়া যায়নি। আবার লগইন করুন।" });
       return;
     }
     if (!name || !name.trim()) {
-      socket.emit("profile:result", {
-        ok: false,
-        reason: "নাম খালি রাখা যাবে না।"
-      });
+      socket.emit("profile:result", { ok: false, reason: "নাম খালি রাখা যাবে না।" });
       return;
     }
 
@@ -264,10 +248,7 @@ io.on("connection", (socket) => {
     savePersistedData();
 
     socket.emit("user:sync", publicUser(u));
-    socket.emit("profile:result", {
-      ok: true,
-      message: "প্রোফাইল ছবি, কভার ও তথ্য সেভ হয়েছে।"
-    });
+    socket.emit("profile:result", { ok: true, message: "প্রোফাইল ছবি, কভার ও তথ্য সেভ হয়েছে।" });
   });
 
   socket.on("friend:sendReq", ({ fromPhone, targetPhone }) => {
@@ -290,10 +271,7 @@ io.on("connection", (socket) => {
     savePersistedData();
 
     socket.emit("user:sync", publicUser(fromU));
-    socket.emit("system:alert", {
-      type: "success",
-      text: `${toU.name} (${targetPhone})-এর কাছে ফ্রেন্ড রিকোয়েস্ট পাঠানো হয়েছে।`
-    });
+    socket.emit("system:alert", { type: "success", text: `${toU.name} (${targetPhone})-এর কাছে ফ্রেন্ড রিকোয়েস্ট পাঠানো হয়েছে।` });
 
     const tSock = socketsByPhone.get(targetPhone);
     if (tSock) {
@@ -344,10 +322,7 @@ io.on("connection", (socket) => {
     const receiver = users.get(toPhone);
     if (!sender || !receiver || !sender.friends.includes(toPhone)) {
       socket.emit("msg:status", { tempId, toPhone, status: "failed" });
-      socket.emit("system:alert", {
-        type: "error",
-        text: "মেসেজ/ছবি যায়নি: আগে ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করান।"
-      });
+      socket.emit("system:alert", { type: "error", text: "মেসেজ/ছবি যায়নি: আগে ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করান।" });
       return;
     }
 
@@ -411,12 +386,14 @@ io.on("connection", (socket) => {
     if (bSock) io.to(bSock).emit("msg:incoming", { peerPhone: fromPhone, msg: logMsg });
   });
 
-  // হিস্ট্রি/স্টোরি: অডিও, ভিডিও, ছবি, টেক্সট, লাইক ও কমেন্ট
-  socket.on("story:create", ({ ownerPhone, text, image, mediaData, mediaType, mediaName }) => {
+  // ইমো-স্টাইল এক-ক্লিক হিস্ট্রি পোস্ট (ছবি/ভিডিও/অডিও + লাইক + কমেন্ট)
+  socket.on("story:create", ({ id, ownerPhone, text, image, mediaData, mediaType, mediaName }) => {
     const owner = users.get(ownerPhone);
     if (!owner) return;
-    stories.push({
-      id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    const storyId = id || `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const existingIdx = stories.findIndex((x) => x.id === storyId);
+    const newStory = {
+      id: storyId,
       ownerPhone,
       ownerName: owner.name,
       ownerAvatar: owner.avatar || "",
@@ -425,17 +402,19 @@ io.on("connection", (socket) => {
       mediaData: mediaData || "",
       mediaType: mediaType || "",
       mediaName: mediaName || "",
-      likes: [],
-      comments: [],
+      likes: existingIdx >= 0 ? (stories[existingIdx].likes || []) : [],
+      comments: existingIdx >= 0 ? (stories[existingIdx].comments || []) : [],
       time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" }),
       createdAt: Date.now()
-    });
+    };
+
+    if (existingIdx >= 0) stories[existingIdx] = newStory;
+    else stories.push(newStory);
+
+    stories = stories.slice(-40);
     savePersistedData();
     emitStoriesToRelevant(ownerPhone);
-    socket.emit("system:alert", {
-      type: "success",
-      text: "আপনার হিস্ট্রি প্রকাশ হয়েছে।"
-    });
+    socket.emit("story:posted", { storyId });
   });
 
   socket.on("story:like", ({ storyId, actorPhone }) => {
@@ -470,10 +449,7 @@ io.on("connection", (socket) => {
     const gName = (name || "").trim();
     const owner = users.get(ownerPhone);
     if (!owner || !gName) {
-      socket.emit("system:alert", {
-        type: "error",
-        text: "গ্রুপ তৈরি হয়নি: গ্রুপের নাম লিখুন।"
-      });
+      socket.emit("system:alert", { type: "error", text: "গ্রুপ তৈরি হয়নি: গ্রুপের নাম লিখুন।" });
       return;
     }
 
@@ -490,10 +466,7 @@ io.on("connection", (socket) => {
     savePersistedData();
 
     validMembers.forEach((mPhone) => emitGroupsToMember(mPhone));
-    socket.emit("system:alert", {
-      type: "success",
-      text: `গ্রুপ "${gName}" তৈরি হয়েছে।`
-    });
+    socket.emit("system:alert", { type: "success", text: `গ্রুপ "${gName}" তৈরি হয়েছে।` });
   });
 
   socket.on("group:msg", ({ tempId, groupId, fromPhone, text }) => {
@@ -527,10 +500,7 @@ io.on("connection", (socket) => {
     }
     const recSock = socketsByPhone.get(toPhone);
     if (!recSock) {
-      socket.emit("system:alert", {
-        type: "info",
-        text: `${receiver.name} এখন অফলাইনে আছেন।`
-      });
+      socket.emit("system:alert", { type: "info", text: `${receiver.name} এখন অফলাইনে আছেন।` });
       return;
     }
     io.to(recSock).emit("call:ringing", {
