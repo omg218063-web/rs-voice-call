@@ -12,18 +12,18 @@ const PORT = process.env.PORT || 3000;
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_FILE = path.join(DATA_DIR, "store.json");
 
-app.use(express.json({ limit: "25mb" }));
+app.use(express.json({ limit: "60mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const users = new Map();           // phone -> user record
-const socketsByPhone = new Map();    // phone -> socket.id
-const activeChatByPhone = new Map(); // phone -> peerPhone
-const groups = new Map();          // groupId -> group record
-let stories = [];                    // story list
+const users = new Map();
+const socketsByPhone = new Map();
+const activeChatByPhone = new Map();
+const groups = new Map();
+let stories = [];
 
 function loadPersistedData() {
   if (!fs.existsSync(STORE_FILE)) return;
@@ -45,11 +45,21 @@ function loadPersistedData() {
     }
     if (Array.isArray(parsed.groups)) {
       parsed.groups.forEach((g) => {
-        if (g && g.id) groups.set(g.id, g);
+        if (g && g.id) {
+          groups.set(g.id, {
+            ...g,
+            members: Array.isArray(g.members) ? g.members : [],
+            messages: Array.isArray(g.messages) ? g.messages : []
+          });
+        }
       });
     }
     if (Array.isArray(parsed.stories)) {
-      stories = parsed.stories;
+      stories = parsed.stories.map((s) => ({
+        ...s,
+        likes: Array.isArray(s.likes) ? s.likes : [],
+        comments: Array.isArray(s.comments) ? s.comments : []
+      }));
     }
   } catch (err) {
     console.error("Failed to load persisted store:", err.message);
@@ -70,7 +80,7 @@ function savePersistedData() {
     } catch (err) {
       console.error("Failed to save persisted store:", err.message);
     }
-  }, 150);
+  }, 100);
 }
 
 loadPersistedData();
@@ -124,7 +134,7 @@ app.post("/api/register", (req, res) => {
 
   if (!n || !p || !pw) {
     return res.status(400).json({
-      error: "নাম, ফোন নম্বর ও পাসওয়ার্ড সবগুলো দিন (উদাহরণ: নাম 'রানা', নম্বর '01711000000')।"
+      error: "নাম, ফোন নম্বর ও পাসওয়ার্ড সবগুলো দিন।"
     });
   }
   if (users.has(p)) {
@@ -171,13 +181,13 @@ app.get("/api/search", (req, res) => {
   const q = (req.query.q || "").trim();
   if (!q) {
     return res.status(400).json({
-      error: "ফোন নম্বর বা ৬ ডিজিটের কোড লিখুন (উদাহরণ: 01711000000 বা 539201)।"
+      error: "ফোন নম্বর বা ৬ ডিজিটের কোড লিখুন।"
     });
   }
   const found = [...users.values()].find((u) => u.phone === q || u.code === q);
   if (!found) {
     return res.status(404).json({
-      error: `"${q}" নম্বর বা কোডে কোনো ইউজার পাওয়া যায়নি। ইউজার রেজিস্ট্রেশন করেছে কি না যাচাই করুন।`
+      error: `"${q}" নম্বর বা কোডে কোনো ইউজার পাওয়া যায়নি।`
     });
   }
   return res.json({ user: publicUser(found) });
@@ -241,7 +251,7 @@ io.on("connection", (socket) => {
     if (!name || !name.trim()) {
       socket.emit("profile:result", {
         ok: false,
-        reason: "নাম খালি রাখা যাবে না (উদাহরণ: অন্তত ২ অক্ষরের নাম দিন)।"
+        reason: "নাম খালি রাখা যাবে না।"
       });
       return;
     }
@@ -282,7 +292,6 @@ io.on("connection", (socket) => {
     socket.emit("user:sync", publicUser(fromU));
     socket.emit("system:alert", {
       type: "success",
-      sound: "notify",
       text: `${toU.name} (${targetPhone})-এর কাছে ফ্রেন্ড রিকোয়েস্ট পাঠানো হয়েছে।`
     });
 
@@ -291,7 +300,6 @@ io.on("connection", (socket) => {
       io.to(tSock).emit("user:sync", publicUser(toU));
       io.to(tSock).emit("system:alert", {
         type: "notify",
-        sound: "notify",
         title: "নতুন ফ্রেন্ড রিকোয়েস্ট",
         text: `${fromU.name} (${fromPhone}) আপনাকে ফ্রেন্ড রিকোয়েস্ট পাঠিয়েছে`
       });
@@ -315,7 +323,6 @@ io.on("connection", (socket) => {
     socket.emit("user:sync", publicUser(me));
     socket.emit("system:alert", {
       type: "info",
-      sound: "notify",
       text: accept ? `${reqU.name} এখন আপনার ফ্রেন্ড!` : `${reqU.name}-এর রিকোয়েস্ট বাতিল করা হয়েছে।`
     });
 
@@ -324,7 +331,6 @@ io.on("connection", (socket) => {
       io.to(rSock).emit("user:sync", publicUser(reqU));
       io.to(rSock).emit("system:alert", {
         type: "notify",
-        sound: "notify",
         title: "ফ্রেন্ড রিকোয়েস্ট আপডেট",
         text: accept ? `${me.name} আপনার ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করেছে!` : `${me.name} রিকোয়েস্ট বাতিল করেছে।`
       });
@@ -373,7 +379,6 @@ io.on("connection", (socket) => {
       io.to(recSock).emit("msg:incoming", { peerPhone: fromPhone, msg: msgObj });
       io.to(recSock).emit("system:alert", {
         type: "notify",
-        sound: "notify",
         title: sender.name,
         text: text ? text : "📷 একটি ছবি পাঠিয়েছেন"
       });
@@ -406,17 +411,22 @@ io.on("connection", (socket) => {
     if (bSock) io.to(bSock).emit("msg:incoming", { peerPhone: fromPhone, msg: logMsg });
   });
 
-  socket.on("story:create", ({ ownerPhone, text, image, song }) => {
+  // হিস্ট্রি/স্টোরি: অডিও, ভিডিও, ছবি, টেক্সট, লাইক ও কমেন্ট
+  socket.on("story:create", ({ ownerPhone, text, image, mediaData, mediaType, mediaName }) => {
     const owner = users.get(ownerPhone);
     if (!owner) return;
     stories.push({
-      id: `st_${Date.now()}`,
+      id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       ownerPhone,
       ownerName: owner.name,
       ownerAvatar: owner.avatar || "",
       text: (text || "").trim(),
       image: image || "",
-      song: song || "",
+      mediaData: mediaData || "",
+      mediaType: mediaType || "",
+      mediaName: mediaName || "",
+      likes: [],
+      comments: [],
       time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" }),
       createdAt: Date.now()
     });
@@ -424,9 +434,36 @@ io.on("connection", (socket) => {
     emitStoriesToRelevant(ownerPhone);
     socket.emit("system:alert", {
       type: "success",
-      sound: "notify",
-      text: "আপনার স্টোরি প্রকাশ হয়েছে। আপনার ফ্রেন্ডরা দেখতে পারবে।"
+      text: "আপনার হিস্ট্রি প্রকাশ হয়েছে।"
     });
+  });
+
+  socket.on("story:like", ({ storyId, actorPhone }) => {
+    const st = stories.find((x) => x.id === storyId);
+    if (!st || !users.has(actorPhone)) return;
+    if (!Array.isArray(st.likes)) st.likes = [];
+    const idx = st.likes.indexOf(actorPhone);
+    if (idx >= 0) st.likes.splice(idx, 1);
+    else st.likes.push(actorPhone);
+    savePersistedData();
+    emitStoriesToRelevant(st.ownerPhone);
+  });
+
+  socket.on("story:comment", ({ storyId, actorPhone, text }) => {
+    const st = stories.find((x) => x.id === storyId);
+    const actor = users.get(actorPhone);
+    const clean = (text || "").trim();
+    if (!st || !actor || !clean) return;
+    if (!Array.isArray(st.comments)) st.comments = [];
+    st.comments.push({
+      id: `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      fromPhone: actorPhone,
+      fromName: actor.name,
+      text: clean,
+      time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" })
+    });
+    savePersistedData();
+    emitStoriesToRelevant(st.ownerPhone);
   });
 
   socket.on("group:create", ({ ownerPhone, name, memberPhones }) => {
@@ -435,7 +472,7 @@ io.on("connection", (socket) => {
     if (!owner || !gName) {
       socket.emit("system:alert", {
         type: "error",
-        text: "গ্রুপ তৈরি হয়নি: গ্রুপের নাম লিখুন (উদাহরণ: ফ্যামিলি আড্ডা)।"
+        text: "গ্রুপ তৈরি হয়নি: গ্রুপের নাম লিখুন।"
       });
       return;
     }
@@ -455,18 +492,18 @@ io.on("connection", (socket) => {
     validMembers.forEach((mPhone) => emitGroupsToMember(mPhone));
     socket.emit("system:alert", {
       type: "success",
-      sound: "notify",
-      text: `গ্রুপ "${gName}" তৈরি হয়েছে এবং নিচে যুক্ত হয়েছে।`
+      text: `গ্রুপ "${gName}" তৈরি হয়েছে।`
     });
   });
 
-  socket.on("group:msg", ({ groupId, fromPhone, text }) => {
+  socket.on("group:msg", ({ tempId, groupId, fromPhone, text }) => {
     const grp = groups.get(groupId);
     const sender = users.get(fromPhone);
     if (!grp || !sender || !grp.members.includes(fromPhone)) return;
 
     const msgObj = {
-      id: `gm_${Date.now()}`,
+      id: `gm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      tempId: tempId || "",
       from: fromPhone,
       fromName: sender.name,
       text,
