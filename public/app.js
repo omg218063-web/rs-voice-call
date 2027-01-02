@@ -3,16 +3,34 @@ const SESSION_PHONE_KEY = "rs_vc_live_phone";
 
 let me = null;
 let myGroups = [];
+let visibleStories = [];
 let activePeerPhone = null;
+let activePeerUser = null;
 let activeGroupId = null;
 let pc = null;
 let mediaStream = null;
 let incomingOfferData = null;
-const perChatBg = {};
+let activeCallType = "audio";
+let callSeconds = 0;
+let callTimer = null;
+let micMuted = false;
+let camOff = false;
+let facingMode = "user";
+let selectedSongId = "breeze";
+let settingsChatBg = "";
+
+const SONGS = [
+  { id: "breeze", title: "Night Breeze", notes: [440, 554.37, 659.25, 554.37] },
+  { id: "golden", title: "Golden Beats", notes: [523.25, 659.25, 783.99, 659.25] },
+  { id: "piano", title: "Midnight Piano", notes: [392.0, 493.88, 587.33, 493.88] },
+  { id: "pulse", title: "Desi Pulse", notes: [466.16, 587.33, 698.46, 587.33] }
+];
 
 // সাউন্ড ও রিংটোন
 let audioCtx = null;
 let ringTimer = null;
+let songLoopTimer = null;
+
 function ensureAudio() {
   if (!audioCtx) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -20,14 +38,15 @@ function ensureAudio() {
   }
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
 }
-function beep(freq = 720, dur = 0.14) {
+
+function playNote(freq = 660, dur = 0.16, vol = 0.1) {
   try {
     ensureAudio();
     if (!audioCtx) return;
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
     o.frequency.value = freq;
-    g.gain.setValueAtTime(0.11, audioCtx.currentTime);
+    g.gain.setValueAtTime(vol, audioCtx.currentTime);
     g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
     o.connect(g);
     g.connect(audioCtx.destination);
@@ -35,18 +54,39 @@ function beep(freq = 720, dur = 0.14) {
     o.stop(audioCtx.currentTime + dur);
   } catch (_) {}
 }
-function notifySound() { beep(660, 0.11); setTimeout(() => beep(880, 0.14), 120); }
+
+function notifySound() {
+  playNote(660, 0.11, 0.11);
+  setTimeout(() => playNote(880, 0.14, 0.11), 120);
+}
+
 function startRing() {
   stopRing();
-  beep(784, 0.22);
-  setTimeout(() => beep(1046, 0.25), 240);
+  playNote(784, 0.22, 0.13);
+  setTimeout(() => playNote(1046, 0.25, 0.13), 240);
   ringTimer = setInterval(() => {
-    beep(784, 0.22);
-    setTimeout(() => beep(1046, 0.25), 240);
+    playNote(784, 0.22, 0.13);
+    setTimeout(() => playNote(1046, 0.25, 0.13), 240);
   }, 1600);
 }
+
 function stopRing() {
   if (ringTimer) { clearInterval(ringTimer); ringTimer = null; }
+}
+
+function playSongPreview(songObj) {
+  stopSongPreview();
+  let idx = 0;
+  playNote(songObj.notes[idx % songObj.notes.length], 0.22, 0.1);
+  songLoopTimer = setInterval(() => {
+    idx += 1;
+    playNote(songObj.notes[idx % songObj.notes.length], 0.22, 0.1);
+  }, 320);
+  setTimeout(stopSongPreview, 3200);
+}
+
+function stopSongPreview() {
+  if (songLoopTimer) { clearInterval(songLoopTimer); songLoopTimer = null; }
 }
 
 function toast(text, isErr = false) {
@@ -57,7 +97,48 @@ function toast(text, isErr = false) {
   el._t = setTimeout(() => el.classList.remove("show"), 4000);
 }
 
-// রেফারেল প্যারামিটার
+// অনলাইন / কত মিনিট, দিন, মাস আগে অফলাইন গেছে তা হিসাব
+function formatPresenceText(userObj) {
+  if (!userObj) return "অফলাইন";
+  if (userObj.online) return "🟢 Online এখন";
+  const ts = userObj.lastSeen || Date.now();
+  const diffSec = Math.max(10, Math.floor((Date.now() - ts) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 1) return "কয়েক সেকেন্ড আগে অফলাইন";
+  if (mins < 60) return `${mins} মিনিট আগে অফলাইন`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} ঘণ্টা আগে অফলাইন`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} দিন আগে অফলাইন`;
+  const months = Math.floor(days / 30);
+  return `${months} মাস আগে অফলাইন`;
+}
+
+// ছবি দ্রুত কমপ্রেস করে সাইজ কমানো (প্রোফাইল ও কভার দ্রুত সেভ হওয়ার জন্য)
+function compressImageFile(file, maxW = 640, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    if (!file) return resolve("");
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ফাইল পড়া যায়নি"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(reader.result);
+      img.onload = () => {
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// রেফারেল কোড
 const refCode = new URLSearchParams(window.location.search).get("ref");
 if (refCode) {
   sessionStorage.removeItem(SESSION_PHONE_KEY);
@@ -121,6 +202,7 @@ function enterApp(user) {
 
 socket.on("user:sync", (u) => { me = u; renderAll(); });
 socket.on("groups:sync", (g) => { myGroups = g || []; renderRooms(); });
+socket.on("stories:sync", (st) => { visibleStories = st || []; renderStoryStrip(); renderStoriesFeed(); });
 socket.on("system:alert", ({ type, sound, text }) => {
   if (sound === "notify") notifySound();
   toast(text, type === "error");
@@ -154,13 +236,96 @@ function renderAll() {
   badge.style.display = reqCount ? "inline-block" : "none";
   badge.textContent = reqCount;
 
+  renderStoryStrip();
   renderChatRows();
   renderIncomingReqs();
   renderRooms();
   if (activePeerPhone) renderChatBody();
 }
 
-function renderChatRows() {
+// স্টোরি বার ও ফিড
+function renderStoryStrip() {
+  const strip = document.getElementById("storyStrip");
+  const baseHtml = `
+    <div class="story-col" onclick="openStoryModal()">
+      <div class="story-circle">📷<span class="story-plus">+</span></div>
+      <span>Story</span>
+    </div>
+    <div class="story-col" onclick="openStoryModal()">
+      <div class="story-circle"><span class="story-pill">SONG</span>🎵</div>
+      <span>Music Story</span>
+    </div>`;
+
+  const itemsHtml = visibleStories.map((s) => `
+    <div class="story-col" onclick="openStoryModal()">
+      <div class="story-circle" style="${s.image ? `background-image:url('${s.image}')` : ''}">
+        ${s.image ? "" : initials(s.ownerName)}
+      </div>
+      <span>${s.ownerName}</span>
+    </div>`).join("");
+
+  strip.innerHTML = baseHtml + itemsHtml;
+}
+
+function renderSongList() {
+  const box = document.getElementById("songListBox");
+  box.innerHTML = SONGS.map((sg) => `
+    <div class="song-chip ${selectedSongId === sg.id ? "selected" : ""}">
+      <span onclick="selectSong('${sg.id}')" style="cursor:pointer; flex:1;">
+        ${selectedSongId === sg.id ? "● " : "○ "} ${sg.title}
+      </span>
+      <button class="btn btn-y" style="width:auto; padding:4px 10px; font-size:11px;" onclick="previewSong('${sg.id}')">▶ প্লে</button>
+    </div>`).join("");
+}
+
+window.selectSong = (id) => { selectedSongId = id; renderSongList(); };
+window.previewSong = (id) => {
+  const found = SONGS.find((x) => x.id === id);
+  if (found) { selectedSongId = id; renderSongList(); playSongPreview(found); }
+};
+
+window.openStoryModal = () => {
+  renderSongList();
+  renderStoriesFeed();
+  document.getElementById("storyModal").classList.add("open");
+};
+
+document.getElementById("closeStoryModalBtn").onclick = () => {
+  stopSongPreview();
+  document.getElementById("storyModal").classList.remove("open");
+};
+
+document.getElementById("postStoryBtn").onclick = async () => {
+  const text = document.getElementById("storyTextInp").value.trim();
+  const file = document.getElementById("storyImgInp").files && document.getElementById("storyImgInp").files[0];
+  const imgData = file ? await compressImageFile(file, 640, 0.72) : "";
+  const sg = SONGS.find((x) => x.id === selectedSongId);
+  socket.emit("story:create", {
+    ownerPhone: me.phone,
+    text,
+    image: imgData,
+    song: sg ? sg.title : ""
+  });
+  document.getElementById("storyTextInp").value = "";
+  document.getElementById("storyImgInp").value = "";
+};
+
+function renderStoriesFeed() {
+  const box = document.getElementById("storiesFeedBox");
+  box.innerHTML = visibleStories.map((s) => `
+    <div class="box-card">
+      <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+        <strong style="color:var(--yellow);">${s.ownerName}</strong>
+        <span style="font-size:11px; color:var(--muted);">${s.time}</span>
+      </div>
+      ${s.song ? `<div style="font-size:11.5px; color:var(--yellow); margin-bottom:6px;">🎵 গান: ${s.song}</div>` : ""}
+      ${s.text ? `<div style="font-size:13.5px; margin-bottom:8px;">${s.text}</div>` : ""}
+      ${s.image ? `<img src="${s.image}" style="width:100%; border-radius:10px; max-height:240px; object-fit:cover;" />` : ""}
+    </div>`).join("");
+}
+
+// চ্যাট লিস্ট ও কন্ট্যাক্টস
+async function renderChatRows() {
   const chatBox = document.getElementById("chatsListContainer");
   const contactBox = document.getElementById("contactsFriendsBox");
   const friends = me.friends || [];
@@ -176,16 +341,27 @@ function renderChatRows() {
     return;
   }
 
-  const rowsHtml = friends.map((fPhone) => {
+  const rows = await Promise.all(friends.map(async (fPhone) => {
+    let fUser = { name: fPhone, phone: fPhone, online: false, lastSeen: Date.now(), avatar: "" };
+    try {
+      const r = await fetch(`/api/search?q=${encodeURIComponent(fPhone)}`);
+      if (r.ok) { const d = await r.json(); fUser = d.user; }
+    } catch (_) {}
+
     const msgs = (me.messages && me.messages[fPhone]) || [];
     const last = msgs.length ? msgs[msgs.length - 1] : null;
+    const subTxt = last ? (last.text || "📷 ছবি") : formatPresenceText(fUser);
+
     return `
       <div class="list-row" onclick="openChat('${fPhone}')">
         <div class="row-l">
-          <div class="av-48">${initials(fPhone)}<span class="av-dot"></span></div>
+          <div class="av-48" style="${fUser.avatar ? `background-image:url('${fUser.avatar}')` : ''}" onclick="event.stopPropagation(); openPeerProfile('${fPhone}')">
+            ${fUser.avatar ? "" : initials(fUser.name)}
+            ${fUser.online ? `<span class="av-dot"></span>` : ""}
+          </div>
           <div class="row-txt">
-            <div class="row-title">${fPhone}</div>
-            <div class="row-desc">${last ? last.text : "মেসেজ পাঠান"}</div>
+            <div class="row-title">${fUser.name}</div>
+            <div class="row-desc">${subTxt}</div>
           </div>
         </div>
         <div class="row-r">
@@ -193,40 +369,49 @@ function renderChatRows() {
           <button class="call-ico-btn" onclick="event.stopPropagation(); makeCall('${fPhone}','audio')">📞</button>
         </div>
       </div>`;
-  }).join("");
+  }));
 
-  chatBox.innerHTML = rowsHtml;
-  contactBox.innerHTML = rowsHtml;
+  chatBox.innerHTML = rows.join("");
+  contactBox.innerHTML = rows.join("");
 }
 
-function renderIncomingReqs() {
-  const box = document.getElementById("incomingRequestsBox");
-  const list = me.incomingRequests || [];
-  if (!list.length) {
-    box.innerHTML = `<div style="padding:12px 14px; font-size:12.5px; color:var(--muted);">কোনো নতুন ফ্রেন্ড রিকোয়েস্ট নেই।</div>`;
-    return;
-  }
-  box.innerHTML = list.map((p) => `
-    <div class="list-row">
-      <div class="row-l">
-        <div class="av-48">${initials(p)}</div>
-        <div class="row-txt">
-          <div class="row-title">${p}</div>
-          <div class="row-desc">ফ্রেন্ড রিকোয়েস্ট পাঠিয়েছে</div>
-        </div>
-      </div>
-      <div class="row-r" style="gap:6px;">
-        <button class="btn btn-y" style="width:auto; padding:6px 10px; font-size:12px;" onclick="respondFriend('${p}', true)">এক্সেপ্ট</button>
-        <button class="btn btn-r" style="width:auto; padding:6px 10px; font-size:12px;" onclick="respondFriend('${p}', false)">বাতিল</button>
-      </div>
-    </div>`).join("");
-}
+// ফ্রেন্ডের প্রোফাইল ঘুরে দেখা
+window.openPeerProfile = async (peerPhone) => {
+  const res = await fetch(`/api/search?q=${encodeURIComponent(peerPhone)}`);
+  if (!res.ok) return;
+  const { user } = await res.json();
+  activePeerUser = user;
 
-window.respondFriend = (requesterPhone, accept) => {
-  ensureAudio();
-  socket.emit("friend:decideReq", { myPhone: me.phone, requesterPhone, accept });
+  document.getElementById("peerProfName").textContent = user.name;
+  document.getElementById("peerProfStatus").textContent = formatPresenceText(user);
+  document.getElementById("peerProfCode").textContent = user.code;
+  document.getElementById("peerProfPhone").textContent = user.phone;
+  document.getElementById("peerProfBio").textContent = user.bio || "কোনো বায়ো লেখা হয়নি।";
+
+  document.getElementById("peerCoverBox").style.backgroundImage = user.cover
+    ? `url("${user.cover}")`
+    : "linear-gradient(135deg, var(--purple-deep), var(--red))";
+
+  const av = document.getElementById("peerAvBox");
+  if (user.avatar) { av.style.backgroundImage = `url("${user.avatar}")`; av.textContent = ""; }
+  else { av.style.backgroundImage = "none"; av.textContent = initials(user.name); }
+
+  document.getElementById("peerProfileModal").classList.add("open");
 };
 
+document.getElementById("closePeerProfileBtn").onclick = () => {
+  document.getElementById("peerProfileModal").classList.remove("open");
+};
+document.getElementById("peerProfChatBtn").onclick = () => {
+  document.getElementById("peerProfileModal").classList.remove("open");
+  if (activePeerUser) openChat(activePeerUser.phone);
+};
+document.getElementById("peerProfCallBtn").onclick = () => {
+  document.getElementById("peerProfileModal").classList.remove("open");
+  if (activePeerUser) makeCall(activePeerUser.phone, "audio");
+};
+
+// সার্চ ও রিকোয়েস্ট
 document.getElementById("searchUserBtn").onclick = async () => {
   const q = document.getElementById("searchUserInput").value.trim();
   const box = document.getElementById("searchUserResult");
@@ -260,51 +445,91 @@ window.sendFriend = (targetPhone) => {
   socket.emit("friend:sendReq", { fromPhone: me.phone, targetPhone });
 };
 
-// প্রোফাইল ও সেটিংস ড্রয়ার
-function openEditDrawer(force) {
-  const d = document.getElementById("editProfileDrawer");
-  switchPage("page-me");
-  if (force) d.classList.add("open");
-  else d.classList.toggle("open");
+function renderIncomingReqs() {
+  const box = document.getElementById("incomingRequestsBox");
+  const list = me.incomingRequests || [];
+  if (!list.length) {
+    box.innerHTML = `<div style="padding:12px 14px; font-size:12.5px; color:var(--muted);">কোনো নতুন ফ্রেন্ড রিকোয়েস্ট নেই।</div>`;
+    return;
+  }
+  box.innerHTML = list.map((p) => `
+    <div class="list-row">
+      <div class="row-l">
+        <div class="av-48">${initials(p)}</div>
+        <div class="row-txt">
+          <div class="row-title">${p}</div>
+          <div class="row-desc">ফ্রেন্ড রিকোয়েস্ট পাঠিয়েছে</div>
+        </div>
+      </div>
+      <div class="row-r" style="gap:6px;">
+        <button class="btn btn-y" style="width:auto; padding:6px 10px; font-size:12px;" onclick="respondFriend('${p}', true)">এক্সেপ্ট</button>
+        <button class="btn btn-r" style="width:auto; padding:6px 10px; font-size:12px;" onclick="respondFriend('${p}', false)">বাতিল</button>
+      </div>
+    </div>`).join("");
 }
-document.getElementById("openEditDrawerBtn").onclick = () => openEditDrawer();
-document.getElementById("settingsRow").onclick = () => openEditDrawer(true);
-document.getElementById("closeEditDrawerBtn").onclick = () => document.getElementById("editProfileDrawer").classList.remove("open");
 
-function readFileB64(inp, cb) {
-  const f = inp.files && inp.files[0];
-  if (!f) return cb("");
-  const r = new FileReader();
-  r.onload = () => cb(r.result);
-  r.onerror = () => cb(null);
-  r.readAsDataURL(f);
-}
-
-document.getElementById("meCoverUploadBtn").onclick = () => document.getElementById("meCoverFile").click();
-document.getElementById("meCoverFile").onchange = (e) => {
-  readFileB64(e.target, (cov) => {
-    if (!cov) return;
-    socket.emit("profile:save", { phone: me.phone, name: me.name, bio: me.bio, avatar: me.avatar, cover: cov });
-  });
+window.respondFriend = (requesterPhone, accept) => {
+  ensureAudio();
+  socket.emit("friend:decideReq", { myPhone: me.phone, requesterPhone, accept });
 };
 
-document.getElementById("saveProfileBtn").onclick = () => {
+// প্রোফাইল ও কভার সেভ
+document.getElementById("openEditDrawerBtn").onclick = () => {
+  switchPage("page-me");
+  document.getElementById("editProfileDrawer").classList.toggle("open");
+};
+document.getElementById("closeEditDrawerBtn").onclick = () => {
+  document.getElementById("editProfileDrawer").classList.remove("open");
+};
+document.getElementById("settingsRow").onclick = () => {
+  switchPage("page-me");
+  document.getElementById("settingsChatBgDrawer").classList.toggle("open");
+};
+document.getElementById("openFullEditFromSettingsBtn").onclick = () => {
+  document.getElementById("editProfileDrawer").classList.add("open");
+};
+
+document.getElementById("settingsChatBgFile").onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  settingsChatBg = await compressImageFile(f, 800, 0.72);
+  document.getElementById("chatBody").style.backgroundImage = `url("${settingsChatBg}")`;
+  toast("সেটিংস থেকে চ্যাট ব্যাকগ্রাউন্ড সেভ হয়েছে।");
+};
+
+document.getElementById("meCoverUploadBtn").onclick = () => document.getElementById("meCoverFile").click();
+document.getElementById("meCoverFile").onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const cov = await compressImageFile(f, 800, 0.72);
+  socket.emit("profile:save", { phone: me.phone, name: me.name, bio: me.bio, avatar: me.avatar, cover: cov });
+};
+
+document.getElementById("saveProfileBtn").onclick = async () => {
   const box = document.getElementById("profileSaveNotice");
   box.style.display = "block";
   box.style.background = "rgba(139,92,246,0.25)";
   box.style.color = "var(--yellow)";
   box.textContent = "⏳ সেভ হচ্ছে...";
-  readFileB64(document.getElementById("editAvFile"), (av) => {
-    readFileB64(document.getElementById("editCovFile"), (cov) => {
-      socket.emit("profile:save", {
-        phone: me.phone,
-        name: document.getElementById("editNameInp").value,
-        bio: document.getElementById("editBioInp").value,
-        avatar: av || me.avatar,
-        cover: cov || me.cover
-      });
+
+  try {
+    const avFile = document.getElementById("editAvFile").files && document.getElementById("editAvFile").files[0];
+    const covFile = document.getElementById("editCovFile").files && document.getElementById("editCovFile").files[0];
+    const avB64 = avFile ? await compressImageFile(avFile, 480, 0.72) : "";
+    const covB64 = covFile ? await compressImageFile(covFile, 800, 0.72) : "";
+
+    socket.emit("profile:save", {
+      phone: me.phone,
+      name: document.getElementById("editNameInp").value,
+      bio: document.getElementById("editBioInp").value,
+      avatar: avB64 || me.avatar,
+      cover: covB64 || me.cover
     });
-  });
+  } catch (err) {
+    box.style.background = "rgba(239,68,68,0.25)";
+    box.style.color = "#fecaca";
+    box.textContent = `❌ সেভ হয় নাই: ${err.message}`;
+  }
 };
 
 socket.on("profile:result", ({ ok, message, reason }) => {
@@ -322,7 +547,7 @@ socket.on("profile:result", ({ ok, message, reason }) => {
   }
 });
 
-// মেসেজ স্ট্যাটাস ও চ্যাট স্ক্রিন
+// চ্যাট স্ক্রিন + গ্যালারি ছবি + কল লগ
 function markText(s) {
   if (s === "failed") return "• (যায় নাই)";
   if (s === "sent") return "✓";
@@ -336,7 +561,7 @@ window.openChat = async (peerPhone) => {
   activeGroupId = null;
   document.getElementById("chatScreen").classList.add("open");
   document.getElementById("chatTopName").textContent = peerPhone;
-  document.getElementById("chatTopSub").textContent = "ফ্রেন্ড চ্যাট";
+  document.getElementById("chatTopSub").textContent = "লোড হচ্ছে...";
   const av = document.getElementById("chatTopAv");
   av.style.backgroundImage = "none";
   av.textContent = initials(peerPhone);
@@ -344,25 +569,36 @@ window.openChat = async (peerPhone) => {
   const res = await fetch(`/api/search?q=${encodeURIComponent(peerPhone)}`);
   if (res.ok) {
     const { user } = await res.json();
+    activePeerUser = user;
     document.getElementById("chatTopName").textContent = user.name;
-    document.getElementById("chatTopSub").textContent = `ID: ${user.code}`;
+    document.getElementById("chatTopSub").textContent = formatPresenceText(user);
     if (user.avatar) { av.style.backgroundImage = `url("${user.avatar}")`; av.textContent = ""; }
   }
-  const bg = perChatBg[peerPhone];
-  document.getElementById("chatBody").style.backgroundImage = bg ? `url("${bg}")` : "none";
+
+  document.getElementById("chatBody").style.backgroundImage = settingsChatBg ? `url("${settingsChatBg}")` : "none";
   renderChatBody();
+};
+
+document.getElementById("chatTopUserBtn").onclick = () => {
+  if (activePeerPhone) openPeerProfile(activePeerPhone);
 };
 
 function renderChatBody() {
   if (!activePeerPhone || !me) return;
   const msgs = (me.messages && me.messages[activePeerPhone]) || [];
   const body = document.getElementById("chatBody");
-  body.innerHTML = (msgs.length ? `<div class="date-pill">Live Chat</div>` : "") +
-    msgs.map((m) => `
-      <div class="msg-item ${m.from === me.phone ? "out" : "in"}">
-        <div>${m.text}</div>
-        <div class="msg-st">${m.time || ""} ${m.from === me.phone ? markText(m.status) : ""}</div>
-      </div>`).join("");
+  body.innerHTML = msgs.map((m) => {
+    if (m.isCallLog) {
+      return `<div class="msg-item call-log">${m.text} • ${m.time || ""}</div>`;
+    }
+    const isOut = m.from === me.phone;
+    return `
+      <div class="msg-item ${isOut ? "out" : "in"}">
+        ${m.image ? `<img src="${m.image}" style="max-width:210px; border-radius:10px; display:block; margin-bottom:${m.text ? '6px' : '0'};" />` : ""}
+        ${m.text ? `<div>${m.text}</div>` : ""}
+        <div class="msg-st">${m.time || ""} ${isOut ? markText(m.status) : ""}</div>
+      </div>`;
+  }).join("");
   body.scrollTop = body.scrollHeight;
 }
 
@@ -394,6 +630,19 @@ document.getElementById("chatSendBtn").onclick = () => {
   inp.value = "";
 };
 
+// গ্যালারি থেকে বন্ধুকে ছবি পাঠানো
+async function sendGalleryImage(file) {
+  if (!file || !activePeerPhone) return;
+  const b64 = await compressImageFile(file, 720, 0.75);
+  const tempId = `img_${Date.now()}`;
+  socket.emit("msg:send", { tempId, fromPhone: me.phone, toPhone: activePeerPhone, text: "", image: b64 });
+}
+document.getElementById("chatGallerySendBtn").onclick = () => document.getElementById("chatGalleryFile").click();
+document.getElementById("chatBarPhotoBtn").onclick = () => document.getElementById("chatGalleryFile").click();
+document.getElementById("chatGalleryFile").onchange = (e) => {
+  if (e.target.files && e.target.files[0]) sendGalleryImage(e.target.files[0]);
+};
+
 socket.on("msg:delivered", ({ peerPhone, msg }) => {
   if (!me.messages) me.messages = {};
   if (!me.messages[peerPhone]) me.messages[peerPhone] = [];
@@ -418,20 +667,7 @@ document.getElementById("chatBackBtn").onclick = () => {
   activeGroupId = null;
 };
 
-function applyChatWallpaper(fileInp) {
-  readFileB64(fileInp, (img) => {
-    const key = activeGroupId || activePeerPhone;
-    if (!img || !key) return;
-    perChatBg[key] = img;
-    document.getElementById("chatBody").style.backgroundImage = `url("${img}")`;
-    toast("এই চ্যাটের ব্যাকগ্রাউন্ড ফটো সেট হয়েছে।");
-  });
-}
-document.getElementById("chatWallBtn").onclick = () => document.getElementById("chatWallFile").click();
-document.getElementById("chatAttachWallBtn").onclick = () => document.getElementById("chatWallFile").click();
-document.getElementById("chatWallFile").onchange = (e) => applyChatWallpaper(e.target);
-
-// রুম ও গ্রুপ
+// গ্রুপ / রুম তৈরি ও প্রদর্শন
 document.getElementById("createGroupBtn").onclick = () => {
   const name = document.getElementById("groupNameInput").value.trim();
   const raw = document.getElementById("groupMembersInput").value.trim();
@@ -492,19 +728,57 @@ window.runGroupSession = async (groupId, mode) => {
     mediaStream = mode === "screen" && navigator.mediaDevices.getDisplayMedia
       ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
       : await navigator.mediaDevices.getUserMedia({ audio: true, video: mode === "video" });
+    openCallScreenUI({ mode: "video", peerName: `${g.name} (${mode})`, status: "গ্রুপ সেশন চালু আছে" });
     document.getElementById("localVid").srcObject = mediaStream;
-    document.getElementById("callModal").classList.add("open");
-    document.getElementById("callTitle").textContent = `${g.name} (${mode})`;
-    document.getElementById("callStatus").textContent = "গ্রুপ সেশন চালু আছে...";
-    socket.emit("group:callSignal", { groupId, fromPhone: me.phone, mode, signalType: "joined", payload: {} });
+    socket.emit("group:callSignal", { groupId, fromPhone: me.phone, mode, signalType: "joined" });
   } catch (_) {
     toast("ক্যামেরা/মাইক বা স্ক্রিন শেয়ার পারমিশন দিন।", true);
   }
 };
 
-// ১-টু-১ কল ও ভিডিও কল
-async function initCallPeer(callType) {
-  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: callType === "video" });
+// অডিও ও ভিডিও কল UI + টাইমার + মিউট/স্পিকার/ক্যামেরা
+function openCallScreenUI({ mode, peerName, peerAvatar, status }) {
+  activeCallType = mode;
+  const modal = document.getElementById("callModal");
+  modal.classList.add("open");
+  modal.classList.toggle("video-mode", mode === "video");
+
+  document.getElementById("audioStage").style.display = mode === "audio" ? "flex" : "none";
+  document.getElementById("videoStage").style.display = mode === "video" ? "flex" : "none";
+  document.getElementById("audioSpkBox").style.display = mode === "audio" ? "flex" : "none";
+  document.getElementById("vidCamSwitchBox").style.display = mode === "video" ? "flex" : "none";
+  document.getElementById("vidCamToggleBox").style.display = mode === "video" ? "flex" : "none";
+
+  document.getElementById("callAudioName").textContent = peerName;
+  document.getElementById("callAudioStatus").textContent = status;
+  document.getElementById("callVidPeerName").textContent = peerName;
+  document.getElementById("callVidStatus").textContent = status;
+
+  const av = document.getElementById("callAudioAv");
+  if (peerAvatar) { av.style.backgroundImage = `url("${peerAvatar}")`; av.textContent = ""; }
+  else { av.style.backgroundImage = "none"; av.textContent = initials(peerName); }
+}
+
+function startCallTimer() {
+  stopCallTimer();
+  callSeconds = 0;
+  callTimer = setInterval(() => {
+    callSeconds += 1;
+    const mm = String(Math.floor(callSeconds / 60)).padStart(2, "0");
+    const ss = String(callSeconds % 60).padStart(2, "0");
+    document.getElementById("callDurationLbl").textContent = `${mm}:${ss}`;
+  }, 1000);
+}
+
+function stopCallTimer() {
+  if (callTimer) { clearInterval(callTimer); callTimer = null; }
+}
+
+async function initCallPeer(callType, face = "user") {
+  mediaStream = await navigator.mediaDevices.getUserMedia({
+    audio: true,
+    video: callType === "video" ? { facingMode: face } : false
+  });
   document.getElementById("localVid").srcObject = mediaStream;
   pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
   mediaStream.getTracks().forEach((t) => pc.addTrack(t, mediaStream));
@@ -514,12 +788,11 @@ async function initCallPeer(callType) {
 window.makeCall = async (toPhone, callType) => {
   ensureAudio();
   try {
-    await initCallPeer(callType);
+    await initCallPeer(callType, facingMode);
     pc.peerPhone = toPhone;
-    document.getElementById("callModal").classList.add("open");
+    openCallScreenUI({ mode: callType, peerName: toPhone, peerAvatar: "", status: "Calling..." });
     document.getElementById("acceptCallBtn").style.display = "none";
-    document.getElementById("callTitle").textContent = `${callType === "video" ? "🎥 ভিডিও কল" : "📞 ভয়েস কল"} → ${toPhone}`;
-    document.getElementById("callStatus").textContent = "রিং হচ্ছে...";
+
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     pc.onicecandidate = (ev) => { if (ev.candidate) socket.emit("call:ice", { toPhone, candidate: ev.candidate }); };
@@ -529,12 +802,15 @@ window.makeCall = async (toPhone, callType) => {
   }
 };
 
-socket.on("call:ringing", ({ fromPhone, fromName, callType, offer }) => {
+socket.on("call:ringing", ({ fromPhone, fromName, fromAvatar, callType, offer }) => {
   incomingOfferData = { fromPhone, callType, offer };
   startRing();
-  document.getElementById("callModal").classList.add("open");
-  document.getElementById("callTitle").textContent = `${fromName || fromPhone}`;
-  document.getElementById("callStatus").textContent = callType === "video" ? "🎥 ইনকামিং ভিডিও কল..." : "📞 ইনকামিং ভয়েস কল...";
+  openCallScreenUI({
+    mode: callType,
+    peerName: fromName || fromPhone,
+    peerAvatar: fromAvatar || "",
+    status: callType === "video" ? "ইনকামিং ভিডিও কল..." : "ইনকামিং অডিও কল..."
+  });
   document.getElementById("acceptCallBtn").style.display = "block";
 });
 
@@ -543,43 +819,92 @@ document.getElementById("acceptCallBtn").onclick = async () => {
   stopRing();
   const { fromPhone, callType, offer } = incomingOfferData;
   document.getElementById("acceptCallBtn").style.display = "none";
-  await initCallPeer(callType);
+  await initCallPeer(callType, facingMode);
   pc.peerPhone = fromPhone;
   pc.onicecandidate = (ev) => { if (ev.candidate) socket.emit("call:ice", { toPhone: fromPhone, candidate: ev.candidate }); };
   await pc.setRemoteDescription(new RTCSessionDescription(offer));
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
   socket.emit("call:accept", { toPhone: fromPhone, answer });
-  document.getElementById("callStatus").textContent = "কল সংযুক্ত হয়েছে";
+  document.getElementById("callAudioStatus").textContent = "Connected";
+  document.getElementById("callVidStatus").textContent = "Connected";
+  startCallTimer();
 };
 
 socket.on("call:accepted", async ({ answer }) => {
   stopRing();
   if (pc) {
     await pc.setRemoteDescription(new RTCSessionDescription(answer));
-    document.getElementById("callStatus").textContent = "কল সংযুক্ত হয়েছে";
+    document.getElementById("callAudioStatus").textContent = "Connected";
+    document.getElementById("callVidStatus").textContent = "Connected";
+    startCallTimer();
   }
 });
+
 socket.on("call:ice", async ({ candidate }) => {
   if (pc && candidate) await pc.addIceCandidate(new RTCIceCandidate(candidate));
 });
-function stopCallUI() {
+
+function stopCallUI(recordLog = true) {
   stopRing();
+  stopCallTimer();
+  const peer = pc && pc.peerPhone ? pc.peerPhone : (incomingOfferData && incomingOfferData.fromPhone);
+  if (recordLog && peer) {
+    const label = activeCallType === "video" ? "🎥 ভিডিও কল" : "📞 অডিও কল";
+    const durText = callSeconds > 0 ? `${callSeconds} সেকেন্ড কথা হয়েছে` : "কল সমাপ্ত";
+    socket.emit("call:log", { fromPhone: me.phone, toPhone: peer, callType: activeCallType, summary: `${label} • ${durText}` });
+  }
   if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
   if (pc) pc.close();
-  mediaStream = null; pc = null; incomingOfferData = null;
-  document.getElementById("callModal").classList.remove("open");
+  mediaStream = null; pc = null; incomingOfferData = null; micMuted = false; camOff = false;
+  document.getElementById("callModal").classList.remove("open", "video-mode");
 }
+
 document.getElementById("hangupCallBtn").onclick = () => {
   if (pc && pc.peerPhone) socket.emit("call:end", { toPhone: pc.peerPhone });
-  stopCallUI();
+  stopCallUI(true);
 };
-socket.on("call:ended", stopCallUI);
+socket.on("call:ended", () => stopCallUI(true));
+
+// Mic Mute / Unmute, Speaker, Switch Camera, Close Camera
+document.getElementById("toggleMicBtn").onclick = () => {
+  if (!mediaStream) return;
+  micMuted = !micMuted;
+  mediaStream.getAudioTracks().forEach((t) => { t.enabled = !micMuted; });
+  document.getElementById("micLabel").textContent = micMuted ? "Muted" : "Mic On";
+  document.getElementById("toggleMicBtn").classList.toggle("active-opt", micMuted);
+};
+
+document.getElementById("toggleSpkBtn").onclick = () => {
+  const rv = document.getElementById("remoteVid");
+  rv.muted = !rv.muted;
+  document.getElementById("spkLabel").textContent = rv.muted ? "Earpiece" : "Speaker";
+  document.getElementById("toggleSpkBtn").classList.toggle("active-opt", !rv.muted);
+};
+
+document.getElementById("toggleCamBtn").onclick = () => {
+  if (!mediaStream) return;
+  camOff = !camOff;
+  mediaStream.getVideoTracks().forEach((t) => { t.enabled = !camOff; });
+  document.getElementById("camLabel").textContent = camOff ? "Cam Off" : "Cam On";
+  document.getElementById("toggleCamBtn").classList.toggle("active-opt", camOff);
+};
+
+document.getElementById("switchCamBtn").onclick = async () => {
+  if (!pc || !pc.peerPhone) return;
+  facingMode = facingMode === "user" ? "environment" : "user";
+  if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode } });
+  document.getElementById("localVid").srcObject = mediaStream;
+  const sender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
+  const newTrack = mediaStream.getVideoTracks()[0];
+  if (sender && newTrack) sender.replaceTrack(newTrack);
+};
 
 document.getElementById("chatCallAudioBtn").onclick = () => activePeerPhone && makeCall(activePeerPhone, "audio");
 document.getElementById("chatCallVideoBtn").onclick = () => activePeerPhone && makeCall(activePeerPhone, "video");
 
-// ট্যাব ও মেনু অ্যাকশন
+// নেভিগেশন
 function switchPage(pageId) {
   document.querySelectorAll(".top-tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.page === pageId));
   document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === pageId));
@@ -589,14 +914,9 @@ document.getElementById("topProfileAv").onclick = () => switchPage("page-me");
 document.getElementById("meBackToChatBtn").onclick = () => switchPage("page-chats");
 document.getElementById("dockAddBtn").onclick = () => { switchPage("page-contacts"); document.getElementById("searchUserInput").focus(); };
 document.getElementById("dockSearchBtn").onclick = () => { switchPage("page-contacts"); document.getElementById("searchUserInput").focus(); };
-document.getElementById("focusSearchLink").onclick = () => document.getElementById("searchUserInput").focus();
 document.getElementById("newContactsRow").onclick = () => document.getElementById("searchUserInput").focus();
 document.getElementById("newGroupRow").onclick = () => switchPage("page-rooms");
-document.getElementById("groupsMenuRow").onclick = () => switchPage("page-rooms");
-document.getElementById("voiceClubRow").onclick = () => switchPage("page-rooms");
 document.getElementById("discoverBtn").onclick = () => switchPage("page-rooms");
-document.getElementById("roomSearchIco").onclick = () => switchPage("page-contacts");
-document.getElementById("storyAddBtn").onclick = () => openEditDrawer(true);
 document.getElementById("shareRow").onclick = () => {
   const link = `${window.location.origin}/?ref=${me.code}`;
   navigator.clipboard?.writeText(link);
