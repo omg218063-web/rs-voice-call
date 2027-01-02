@@ -1,4 +1,4 @@
-const socket = io({ reconnection: true, reconnectionDelay: 250, reconnectionDelayMax: 1000 });
+const socket = io({ reconnection: true, reconnectionDelay: 200, reconnectionDelayMax: 800 });
 const SESSION_PHONE_KEY = "rs_vc_live_phone";
 const SAVED_PHONE_KEY = "rs_vc_saved_phone";
 
@@ -18,10 +18,11 @@ let callTimer = null;
 let micMuted = false;
 let camOff = false;
 let facingMode = "user";
-let selectedMediaData = "";
-let selectedMediaType = "";
-let selectedMediaName = "";
 let settingsChatBg = "";
+
+let pickerItems = [];
+let selectedPickerId = null;
+let activeMediaFilter = "all";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -57,7 +58,20 @@ function toast(text, isErr = false) {
   el.textContent = text;
   el.className = isErr ? "toast show err" : "toast show";
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove("show"), 3500);
+  el._t = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function showPostingBadge(ms = 900) {
+  const b = document.getElementById("postingBadge");
+  b.classList.add("show");
+  clearTimeout(b._t);
+  b._t = setTimeout(() => b.classList.remove("show"), ms);
+}
+
+function hidePostingBadge() {
+  const b = document.getElementById("postingBadge");
+  clearTimeout(b._t);
+  b.classList.remove("show");
 }
 
 function formatPresenceText(userObj) {
@@ -76,7 +90,7 @@ function formatPresenceText(userObj) {
   return `${months} মাস আগে অফলাইন`;
 }
 
-function compressImageFile(file, maxW = 640, quality = 0.72) {
+function compressImageFile(file, maxW = 560, quality = 0.7) {
   return new Promise((resolve, reject) => {
     if (!file) return resolve("");
     const reader = new FileReader();
@@ -198,9 +212,12 @@ socket.on("groups:sync", (g) => {
 socket.on("stories:sync", (st) => {
   visibleStories = st || [];
   renderStoryStrip();
-  if (document.getElementById("storyModal").classList.contains("open")) {
+  if (document.getElementById("storyFeedView").style.display !== "none") {
     renderStoriesFeed();
   }
+});
+socket.on("story:posted", () => {
+  hidePostingBadge();
 });
 
 socket.on("system:alert", ({ type, title, text }) => {
@@ -245,17 +262,17 @@ function renderAll() {
   if (activePeerPhone) renderChatBody();
 }
 
-// হিস্ট্রি স্ট্রিপ ও টিকটক-স্টাইল ফিড (লাইক + কমেন্ট + অডিও/ভিডিও সিলেক্টর)
+// হিস্ট্রি স্ট্রিপ ও ইমো-স্টাইল Add Story গ্রিড
 function renderStoryStrip() {
   const strip = document.getElementById("storyStrip");
   const createBtnHtml = `
-    <div class="story-col" onclick="openStoryModal(true)">
-      <div class="story-circle">🎬<span class="story-plus">+</span></div>
-      <span>হিস্ট্রি দিন</span>
+    <div class="story-col" onclick="openStoryModal('picker')">
+      <div class="story-circle">📷<span class="story-plus">+</span></div>
+      <span>Story</span>
     </div>`;
 
   const itemsHtml = visibleStories.map((s) => `
-    <div class="story-col" onclick="openStoryModal(false)">
+    <div class="story-col" onclick="openStoryModal('feed')">
       <div class="story-circle" style="${s.image ? `background-image:url('${s.image}')` : ''}">
         ${s.image ? "" : (s.mediaType && s.mediaType.startsWith("video") ? "🎥" : (s.mediaType && s.mediaType.startsWith("audio") ? "🎧" : initials(s.ownerName)))}
       </div>
@@ -265,74 +282,166 @@ function renderStoryStrip() {
   strip.innerHTML = createBtnHtml + itemsHtml;
 }
 
-document.getElementById("storyMediaFile").onchange = async (e) => {
-  const f = e.target.files && e.target.files[0];
-  if (!f) {
-    selectedMediaData = "";
-    selectedMediaType = "";
-    selectedMediaName = "";
-    return;
-  }
-  if (f.size > 18 * 1024 * 1024) {
-    toast("মিডিয়া ফাইল ১৮ MB-এর কম রাখুন যাতে দ্রুত আপলোড হয়।", true);
-    e.target.value = "";
-    return;
-  }
-  try {
-    selectedMediaData = await readFileAsDataUrl(f);
-    selectedMediaType = f.type || "";
-    selectedMediaName = f.name || "";
-    toast(`সিলেক্ট হয়েছে: ${f.name}`);
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+function setStoryViewMode(mode) {
+  const isFeed = mode === "feed";
+  document.getElementById("addStoryPickerView").style.display = isFeed ? "none" : "block";
+  document.getElementById("storyFeedView").style.display = isFeed ? "block" : "none";
+  document.getElementById("storyModalTitle").textContent = isFeed ? "🎬 Stories Feed" : "Add Story";
+  document.getElementById("switchToFeedModeBtn").textContent = isFeed ? "+ Add Story" : "🎬 ফিড দেখুন";
+  if (isFeed) renderStoriesFeed();
+  else renderPickerGrid();
+}
 
-window.openStoryModal = (showCreate = false) => {
-  renderStoriesFeed();
-  document.getElementById("storyCreateCard").style.display = showCreate ? "block" : "none";
+window.openStoryModal = (mode = "picker") => {
   document.getElementById("storyModal").classList.add("open");
-};
-
-document.getElementById("toggleStoryCreateBtn").onclick = () => {
-  const card = document.getElementById("storyCreateCard");
-  card.style.display = card.style.display === "none" ? "block" : "none";
+  setStoryViewMode(mode);
 };
 
 document.getElementById("closeStoryModalBtn").onclick = () => {
-  document.getElementById("storyCreateCard").style.display = "none";
   document.getElementById("storyModal").classList.remove("open");
 };
 
-document.getElementById("postStoryBtn").onclick = async () => {
-  const text = document.getElementById("storyTextInp").value.trim();
-  const imgFile = document.getElementById("storyImgInp").files && document.getElementById("storyImgInp").files[0];
-  const imgData = imgFile ? await compressImageFile(imgFile, 640, 0.72) : "";
+document.getElementById("switchToFeedModeBtn").onclick = () => {
+  const curFeed = document.getElementById("storyFeedView").style.display !== "none";
+  setStoryViewMode(curFeed ? "picker" : "feed");
+};
 
-  if (!text && !imgData && !selectedMediaData) {
-    return toast("অডিও, ভিডিও, ছবি অথবা লেখা—যেকোনো একটি দিন।", true);
+document.getElementById("pickFromDeviceBtn").onclick = () => {
+  document.getElementById("storyDeviceFileInput").click();
+};
+
+document.querySelectorAll(".filter-chip").forEach((chip) => {
+  chip.onclick = () => {
+    document.querySelectorAll(".filter-chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    activeMediaFilter = chip.dataset.filter;
+    renderPickerGrid();
+  };
+});
+
+document.getElementById("storyDeviceFileInput").onchange = async (e) => {
+  const files = Array.from(e.target.files || []);
+  if (!files.length) return;
+  for (const f of files) {
+    if (f.size > 14 * 1024 * 1024) {
+      toast("দ্রুত পোস্ট হওয়ার জন্য ১৪ MB-এর কম সাইজের ফাইল সিলেক্ট করুন।", true);
+      continue;
+    }
+    try {
+      let dataUrl = "";
+      if (f.type.startsWith("image/")) {
+        dataUrl = await compressImageFile(f, 640, 0.72);
+      } else {
+        dataUrl = await readFileAsDataUrl(f);
+      }
+      const item = {
+        id: `pk_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: f.name,
+        type: f.type || "application/octet-stream",
+        dataUrl
+      };
+      pickerItems.unshift(item);
+      selectedPickerId = item.id;
+    } catch (err) {
+      toast(err.message, true);
+    }
   }
+  e.target.value = "";
+  renderPickerGrid();
+};
 
-  socket.emit("story:create", {
-    ownerPhone: me.phone,
-    text,
-    image: imgData,
-    mediaData: selectedMediaData,
-    mediaType: selectedMediaType,
-    mediaName: selectedMediaName
+function renderPickerGrid() {
+  const grid = document.getElementById("mediaPickerGrid");
+  const filtered = pickerItems.filter((it) => {
+    if (activeMediaFilter === "all") return true;
+    return it.type.startsWith(`${activeMediaFilter}/`);
   });
 
-  document.getElementById("storyTextInp").value = "";
-  document.getElementById("storyImgInp").value = "";
-  document.getElementById("storyMediaFile").value = "";
-  selectedMediaData = "";
-  selectedMediaType = "";
-  selectedMediaName = "";
-  document.getElementById("storyCreateCard").style.display = "none";
+  if (!filtered.length) {
+    grid.innerHTML = `
+      <div style="grid-column: 1 / -1; padding: 36px 16px; text-align:center; color:var(--muted);">
+        <div style="font-size:15px; font-weight:700; color:var(--yellow); margin-bottom:6px;">ফোন থেকে ছবি, ভিডিও বা অডিও সিলেক্ট করুন</div>
+        <div style="font-size:12.5px; margin-bottom:14px;">উপরের "+ ফোন থেকে আনুন" বাটনে চাপ দিয়ে ফাইল সিলেক্ট করুন, তারপর নিচের নীল ➤ বাটনে চাপলেই হিস্ট্রি পোস্ট হয়ে যাবে।</div>
+        <button class="btn btn-y" style="max-width:210px;" onclick="document.getElementById('storyDeviceFileInput').click()">+ ফোন থেকে আনুন</button>
+      </div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map((it) => {
+    const isSel = it.id === selectedPickerId;
+    let thumbHtml = "";
+    if (it.type.startsWith("video/")) {
+      thumbHtml = `<video src="${it.dataUrl}" muted playsinline></video>`;
+    } else if (it.type.startsWith("image/")) {
+      thumbHtml = `<img src="${it.dataUrl}" alt="${it.name}" />`;
+    } else {
+      thumbHtml = `<div class="picker-audio-tile"><span>🎧</span><span>${it.name}</span></div>`;
+    }
+    return `
+      <div class="picker-slot ${isSel ? "selected" : ""}" onclick="selectPickerItem('${it.id}')">
+        ${thumbHtml}
+        <div class="picker-circle">${isSel ? "✓" : ""}</div>
+      </div>`;
+  }).join("");
+}
+
+window.selectPickerItem = (id) => {
+  selectedPickerId = id;
+  renderPickerGrid();
+};
+
+// এক-ক্লিক Send বাটন: সাথে সাথে "Posting..." + ফিডে যুক্ত হয়ে যায়
+document.getElementById("instantSendStoryBtn").onclick = () => {
+  if (!me) return;
+  const chosen = pickerItems.find((x) => x.id === selectedPickerId) || pickerItems[0];
+  if (!chosen) {
+    document.getElementById("storyDeviceFileInput").click();
+    return;
+  }
+
+  const storyId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+  const isImage = chosen.type.startsWith("image/");
+  const isMedia = chosen.type.startsWith("video/") || chosen.type.startsWith("audio/");
+
+  const payload = {
+    id: storyId,
+    ownerPhone: me.phone,
+    text: "",
+    image: isImage ? chosen.dataUrl : "",
+    mediaData: isMedia ? chosen.dataUrl : "",
+    mediaType: isMedia ? chosen.type : "",
+    mediaName: chosen.name
+  };
+
+  const localStory = {
+    ...payload,
+    ownerName: me.name,
+    ownerAvatar: me.avatar || "",
+    likes: [],
+    comments: [],
+    time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" }),
+    createdAt: Date.now()
+  };
+
+  visibleStories = [localStory, ...visibleStories.filter((x) => x.id !== storyId)];
+  renderStoryStrip();
+  showPostingBadge(1100);
+  setStoryViewMode("feed");
+
+  socket.emit("story:create", payload);
 };
 
 window.toggleStoryLike = (storyId) => {
   if (!me) return;
+  visibleStories = visibleStories.map((s) => {
+    if (s.id !== storyId) return s;
+    const likes = Array.isArray(s.likes) ? [...s.likes] : [];
+    const idx = likes.indexOf(me.phone);
+    if (idx >= 0) likes.splice(idx, 1);
+    else likes.push(me.phone);
+    return { ...s, likes };
+  });
+  renderStoriesFeed();
   socket.emit("story:like", { storyId, actorPhone: me.phone });
 };
 
@@ -342,14 +451,27 @@ window.submitStoryComment = (ev, storyId) => {
   const inp = document.getElementById(`cmtInp_${storyId}`);
   const txt = inp ? inp.value.trim() : "";
   if (!txt) return;
+
+  const newCmt = {
+    id: `cmt_${Date.now()}`,
+    fromPhone: me.phone,
+    fromName: me.name,
+    text: txt,
+    time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" })
+  };
+  visibleStories = visibleStories.map((s) => {
+    if (s.id !== storyId) return s;
+    const comments = Array.isArray(s.comments) ? [...s.comments, newCmt] : [newCmt];
+    return { ...s, comments };
+  });
+  renderStoriesFeed();
   socket.emit("story:comment", { storyId, actorPhone: me.phone, text: txt });
-  if (inp) inp.value = "";
 };
 
 function renderStoriesFeed() {
   const box = document.getElementById("storiesFeedBox");
   if (!visibleStories.length) {
-    box.innerHTML = `<div class="box-card" style="text-align:center; color:var(--muted);">এখনো কোনো হিস্ট্রি নেই। উপরে "+ হিস্ট্রি দিন" থেকে অডিও বা ভিডিও দিন।</div>`;
+    box.innerHTML = `<div class="box-card" style="text-align:center; color:var(--muted);">এখনো কোনো হিস্ট্রি নেই।</div>`;
     return;
   }
 
@@ -380,36 +502,32 @@ function renderStoriesFeed() {
 
     return `
       <div class="tiktok-card">
-        <div>
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <div class="av-48" style="width:36px; height:36px; font-size:12px; ${s.ownerAvatar ? `background-image:url('${s.ownerAvatar}')` : ''}">
-                ${s.ownerAvatar ? "" : initials(s.ownerName)}
-              </div>
-              <strong style="color:var(--yellow); font-size:14px;">${s.ownerName}</strong>
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <div class="av-48" style="width:36px; height:36px; font-size:12px; ${s.ownerAvatar ? `background-image:url('${s.ownerAvatar}')` : ''}">
+              ${s.ownerAvatar ? "" : initials(s.ownerName)}
             </div>
-            <span style="font-size:11px; color:var(--muted);">${s.time || ""}</span>
+            <strong style="color:var(--yellow); font-size:14px;">${s.ownerName}</strong>
           </div>
-
-          ${s.text ? `<div style="font-size:14px; margin-top:10px; line-height:1.45;">${s.text}</div>` : ""}
-          ${mediaHtml}
+          <span style="font-size:11px; color:var(--muted);">${s.time || ""}</span>
         </div>
 
-        <div>
-          <div class="tiktok-actions-row">
-            <button class="tt-pill ${isLiked ? "liked" : ""}" onclick="toggleStoryLike('${s.id}')">
-              ${isLiked ? "❤️" : "🤍"} লাইক (${likesArr.length})
-            </button>
-            <span style="font-size:12px; color:var(--muted);">💬 কমেন্ট (${commentsArr.length})</span>
-          </div>
+        ${s.text ? `<div style="font-size:14px; margin-top:10px; line-height:1.45;">${s.text}</div>` : ""}
+        ${mediaHtml}
 
-          <div class="tt-comments-box">
-            ${commentsHtml || `<div style="font-size:11.5px; color:var(--muted); margin-bottom:6px;">এখনো কোনো কমেন্ট নেই।</div>`}
-            <form class="tt-comment-form" onsubmit="submitStoryComment(event, '${s.id}')">
-              <input id="cmtInp_${s.id}" type="text" placeholder="কমেন্ট লিখুন..." />
-              <button type="submit" class="btn btn-y" style="width:auto; padding:6px 12px; border-radius:999px; font-size:12px;">পাঠান</button>
-            </form>
-          </div>
+        <div class="tiktok-actions-row">
+          <button class="tt-pill ${isLiked ? "liked" : ""}" onclick="toggleStoryLike('${s.id}')">
+            ${isLiked ? "❤️" : "🤍"} লাইক (${likesArr.length})
+          </button>
+          <span style="font-size:12px; color:var(--muted);">💬 কমেন্ট (${commentsArr.length})</span>
+        </div>
+
+        <div class="tt-comments-box">
+          ${commentsHtml || `<div style="font-size:11.5px; color:var(--muted); margin-bottom:6px;">এখনো কোনো কমেন্ট নেই।</div>`}
+          <form class="tt-comment-form" onsubmit="submitStoryComment(event, '${s.id}')">
+            <input id="cmtInp_${s.id}" type="text" placeholder="কমেন্ট লিখুন..." />
+            <button type="submit" class="btn btn-y" style="width:auto; padding:6px 12px; border-radius:999px; font-size:12px;">পাঠান</button>
+          </form>
         </div>
       </div>`;
   }).join("");
@@ -798,7 +916,6 @@ document.getElementById("chatBackBtn").onclick = () => {
   activeGroupId = null;
 };
 
-// গ্রুপ / রুম তৈরি ও রিলোড ছাড়াই লাইভ মেসেজ
 document.getElementById("createGroupBtn").onclick = () => {
   const name = document.getElementById("groupNameInput").value.trim();
   const raw = document.getElementById("groupMembersInput").value.trim();
