@@ -4,383 +4,259 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RS Voice Call</title>
+  <script src="/socket.io/socket.io.js"></script>
   <style>
     :root {
       --yellow: #facc15;
       --red: #ef4444;
       --purple: #8b5cf6;
-      --purple-dark: #4c1d95;
-      --bg: #120921;
-      --surface: #1d1033;
-      --surface-2: #291647;
+      --purple-deep: #3b0764;
+      --bg: #0f061d;
+      --surface: #1b0d33;
+      --surface-2: #271349;
       --text: #faf5ff;
       --muted: #c4b5fd;
+      --green: #22c55e;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-    body { background: var(--bg); color: var(--text); min-height: 100vh; padding-bottom: 72px; background-size: cover; background-position: center; background-attachment: fixed; }
+    body { background: radial-gradient(circle at top, #2e1065, var(--bg) 65%); color: var(--text); min-height: 100vh; padding-bottom: 72px; }
 
-    /* লগইন / রেজিস্ট্রেশন */
-    .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 18px; background: linear-gradient(160deg, var(--purple-dark), var(--bg) 65%); }
-    .auth-box { width: 100%; max-width: 400px; background: var(--surface); border: 2px solid var(--yellow); border-radius: 18px; padding: 20px; }
-    .auth-title { text-align: center; font-size: 22px; font-weight: 800; color: var(--yellow); }
-    .auth-sub { text-align: center; font-size: 12.5px; color: var(--muted); margin: 4px 0 14px; }
-    .ref-alert { display: none; background: rgba(250, 204, 21, 0.16); border: 1px solid var(--yellow); color: var(--yellow); padding: 8px 10px; border-radius: 10px; font-size: 12px; margin-bottom: 12px; text-align: center; }
+    /* প্রিমিয়াম ব্যানার ও টোস্ট */
+    .premium-ribbon { background: linear-gradient(90deg, var(--purple-deep), var(--red), var(--purple-deep)); border-bottom: 2px solid var(--yellow); padding: 6px 12px; font-size: 11.5px; font-weight: 800; color: var(--yellow); text-align: center; letter-spacing: 0.4px; }
+    .toast-bar { display: none; position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 120; width: 92%; max-width: 460px; padding: 11px 14px; border-radius: 12px; border: 2px solid var(--yellow); background: #241042; color: var(--yellow); font-size: 13px; font-weight: 700; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+    .toast-bar.open { display: block; }
+    .toast-bar.err { border-color: var(--red); color: #fecaca; background: #3f0d1c; }
 
+    /* অথেন্টিকেশন */
+    .auth-card { max-width: 410px; margin: 26px auto; background: var(--surface); border: 2px solid var(--yellow); border-radius: 20px; padding: 20px; box-shadow: 0 12px 30px rgba(139,92,246,0.25); }
+    .brand-title { text-align: center; font-size: 23px; font-weight: 900; color: var(--yellow); }
     .field { margin-bottom: 10px; }
     .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .field input, .field textarea { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(250, 204, 21, 0.35); background: var(--surface-2); color: var(--text); font-size: 14px; }
+    .field input, .field textarea, .field select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(250,204,21,0.35); background: var(--surface-2); color: var(--text); font-size: 14px; }
 
-    .btn { width: 100%; padding: 10px 12px; border-radius: 10px; border: none; font-size: 14px; font-weight: 700; cursor: pointer; }
-    .btn-yellow { background: var(--yellow); color: #190d2e; }
-    .btn-red { background: var(--red); color: #fff; }
-    .btn-purple { background: var(--purple); color: #fff; }
-    .btn-soft { background: var(--surface-2); color: var(--text); border: 1px solid rgba(255,255,255,0.14); }
+    .btn { width: 100%; padding: 10px 12px; border-radius: 10px; border: none; font-weight: 800; font-size: 13.5px; cursor: pointer; }
+    .btn-y { background: var(--yellow); color: #190b2e; }
+    .btn-r { background: var(--red); color: #fff; }
+    .btn-p { background: var(--purple); color: #fff; }
+    .btn-s { background: var(--surface-2); color: var(--text); border: 1px solid rgba(250,204,21,0.25); }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 
-    /* হেডার ও ট্যাব */
-    .top-header { position: sticky; top: 0; z-index: 25; background: linear-gradient(90deg, var(--purple-dark), #2e1065, var(--purple-dark)); border-bottom: 2px solid var(--yellow); }
-    .top-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; }
-    .me-mini { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-    .av-sm { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--yellow); background: var(--surface-2); background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: var(--yellow); }
-    .code-pill { background: var(--red); color: #fff; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; border: 1px solid var(--yellow); cursor: pointer; }
+    /* হেডার ও ন্যাভিগেশন */
+    .app-hdr { position: sticky; top: 0; z-index: 25; background: linear-gradient(90deg, var(--purple-deep), #2e1065, var(--purple-deep)); border-bottom: 2px solid var(--yellow); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }
+    .av { width: 42px; height: 42px; border-radius: 50%; border: 2px solid var(--yellow); background: var(--surface-2); background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center; font-weight: 900; color: var(--yellow); flex-shrink: 0; }
+    .flex-c { display: flex; align-items: center; gap: 10px; }
+    .code-badge { background: var(--red); color: #fff; border: 1px solid var(--yellow); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 800; }
 
-    .tab-strip { display: grid; grid-template-columns: repeat(4, 1fr); }
-    .tab-btn { background: none; border: none; border-bottom: 3px solid transparent; padding: 9px 0; color: var(--muted); font-size: 18px; cursor: pointer; }
-    .tab-btn.active { color: var(--yellow); border-bottom-color: var(--yellow); }
-
-    .wrap { max-width: 520px; margin: 0 auto; padding: 12px; }
+    .wrap { max-width: 540px; margin: 0 auto; padding: 12px; }
     .page { display: none; }
     .page.active { display: block; }
+    .card { background: rgba(27, 13, 51, 0.95); border: 1.5px solid rgba(250,204,21,0.3); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
 
-    /* Story & Discover */
-    .story-bar { display: flex; gap: 16px; padding: 10px 4px 14px; border-bottom: 1px solid rgba(250,204,21,0.2); margin-bottom: 8px; overflow-x: auto; }
-    .story-item { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 12px; min-width: 68px; cursor: pointer; }
-    .story-circle { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 22px; background: var(--surface-2); border: 2px solid var(--yellow); position: relative; }
-    .plus-badge { position: absolute; right: -2px; bottom: -2px; width: 20px; height: 20px; border-radius: 50%; background: var(--red); color: #fff; font-size: 14px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
-    .fof-tag { position: absolute; top: -6px; background: var(--yellow); color: #190d2e; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 6px; }
+    .banner-box { background: linear-gradient(120deg, var(--purple), var(--red)); border: 2px solid var(--yellow); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+    .banner-box h4 { color: var(--yellow); font-size: 14px; }
+    .banner-box p { font-size: 12px; color: #fff; margin-top: 3px; }
 
-    /* লিস্ট আইটেম */
-    .row-item { display: flex; align-items: center; justify-content: space-between; padding: 11px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); background: rgba(29, 16, 51, 0.9); cursor: pointer; user-select: none; }
-    .row-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
-    .av-md { width: 46px; height: 46px; border-radius: 50%; border: 2px solid var(--yellow); background: var(--surface-2); background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--yellow); flex-shrink: 0; }
-    .row-meta strong { display: block; font-size: 14.5px; color: var(--text); }
-    .row-meta small { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-    .row-right { display: flex; align-items: center; gap: 10px; }
-    .time-lbl { font-size: 11.5px; color: var(--muted); }
-    .call-ico-btn { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--yellow); background: rgba(239, 68, 68, 0.24); color: var(--yellow); font-size: 15px; cursor: pointer; }
+    .row-card { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-radius: 12px; background: var(--surface-2); border: 1px solid rgba(250,204,21,0.16); margin-bottom: 8px; }
 
-    /* ফুল মেসেঞ্জার চ্যাট স্ক্রিন (ছবির মতো ব্যাকগ্রাউন্ড ও হেডারসহ) */
-    .messenger-overlay { display: none; position: fixed; inset: 0; z-index: 60; background: var(--bg); flex-direction: column; }
-    .messenger-overlay.open { display: flex; }
-    .msg-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: linear-gradient(90deg, var(--purple-dark), #2e1065); border-bottom: 2px solid var(--yellow); z-index: 2; }
-    .msg-top-left { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-    .msg-peer-name { font-size: 15px; font-weight: 800; color: var(--yellow); }
-    .msg-peer-sub { font-size: 11px; color: var(--muted); }
-    .msg-top-actions { display: flex; align-items: center; gap: 8px; }
-    .icon-action-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--yellow); background: var(--surface-2); color: var(--yellow); font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+    /* চ্যাট ও মেসেজ স্টেটাস */
+    .chat-box { display: none; background: var(--surface); border: 2px solid var(--yellow); border-radius: 16px; overflow: hidden; margin-bottom: 12px; }
+    .chat-box.open { display: block; }
+    .chat-top { background: var(--purple-deep); padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(250,204,21,0.35); }
+    .chat-msgs { height: 270px; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background-color: #150929; background-size: cover; background-position: center; }
+    .m-row { max-width: 80%; padding: 9px 12px; border-radius: 14px; font-size: 13.5px; }
+    .m-row.me { align-self: flex-end; background: linear-gradient(135deg, var(--purple), #6d28d9); color: #fff; border: 1px solid var(--yellow); }
+    .m-row.other { align-self: flex-start; background: rgba(39, 19, 73, 0.95); color: #fef08a; border: 1px solid rgba(239,68,68,0.5); }
+    .m-meta { font-size: 11px; margin-top: 4px; display: flex; justify-content: flex-end; align-items: center; gap: 6px; color: var(--yellow); font-weight: 700; }
+    .chat-bar { padding: 8px; background: var(--surface); display: flex; gap: 6px; border-top: 1px solid rgba(250,204,21,0.25); }
+    .chat-bar input { flex: 1; padding: 9px 12px; border-radius: 999px; border: 1px solid rgba(250,204,21,0.35); background: var(--surface-2); color: var(--text); }
 
-    .msg-canvas { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; background-color: #160c29; background-size: cover; background-position: center; position: relative; }
-    .date-pill { align-self: center; background: rgba(20, 10, 38, 0.78); border: 1px solid rgba(250, 204, 21, 0.35); color: var(--yellow); font-size: 11px; padding: 3px 12px; border-radius: 999px; }
-    .bubble-row { display: flex; align-items: flex-end; gap: 6px; }
-    .bubble-row.me { justify-content: flex-end; }
-    .bubble-row.other { justify-content: flex-start; }
-    .msg-bubble { max-width: 76%; padding: 9px 13px; border-radius: 16px; font-size: 13.5px; line-height: 1.4; box-shadow: 0 2px 6px rgba(0,0,0,0.25); }
-    .bubble-row.me .msg-bubble { background: var(--purple); color: #fff; border: 1px solid rgba(250,204,21,0.35); border-bottom-right-radius: 4px; }
-    .bubble-row.other .msg-bubble { background: rgba(38, 20, 68, 0.94); color: var(--text); border: 1px solid rgba(250,204,21,0.25); border-bottom-left-radius: 4px; }
-    .msg-time { font-size: 10px; color: var(--muted); margin-top: 3px; text-align: right; }
+    /* কল ও ভিডিও স্ক্রিন */
+    .call-screen { display: none; position: fixed; inset: 0; z-index: 100; background: linear-gradient(180deg, var(--purple-deep), #0b0416); flex-direction: column; justify-content: space-between; padding: 24px 18px; }
+    .call-screen.open { display: flex; }
+    video { width: 100%; max-width: 380px; border-radius: 14px; border: 2px solid var(--yellow); background: #000; }
 
-    .msg-bottom { padding: 8px 10px; background: var(--surface); border-top: 2px solid var(--yellow); display: flex; align-items: center; gap: 8px; }
-    .msg-input-box { flex: 1; display: flex; align-items: center; background: var(--surface-2); border: 1px solid rgba(250,204,21,0.35); border-radius: 999px; padding: 4px 12px; gap: 6px; }
-    .msg-input-box input { flex: 1; background: none; border: none; color: var(--text); font-size: 14px; padding: 6px 2px; outline: none; }
-    .send-circle { width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--yellow); background: var(--red); color: #fff; font-size: 16px; font-weight: 800; cursor: pointer; }
-
-    /* ইউজার প্রোফাইল ভিউ মোডাল */
-    .profile-view-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.8); align-items: center; justify-content: center; padding: 18px; }
-    .profile-view-modal.open { display: flex; }
-    .pv-card { width: 100%; max-width: 390px; background: var(--surface); border: 2px solid var(--yellow); border-radius: 18px; overflow: hidden; }
-    .pv-cover { height: 110px; background: linear-gradient(135deg, var(--purple-dark), var(--red)); background-size: cover; background-position: center; }
-    .pv-body { padding: 0 16px 18px; text-align: center; margin-top: -38px; }
-    .pv-av { width: 76px; height: 76px; border-radius: 50%; border: 3px solid var(--yellow); background: var(--surface-2); background-size: cover; background-position: center; margin: 0 auto 8px; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; color: var(--yellow); }
-
-    /* রুম ও কন্ট্যাক্টস */
-    .sub-tabs { display: flex; gap: 18px; padding: 10px 4px; border-bottom: 1px solid rgba(255,255,255,0.1); margin-bottom: 10px; font-size: 15px; font-weight: 700; }
-    .sub-tab { cursor: pointer; color: var(--muted); padding-bottom: 4px; }
-    .sub-tab.active { color: var(--yellow); border-bottom: 2px solid var(--red); }
-    .room-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; }
-    .room-card { min-width: 98px; height: 120px; border-radius: 12px; background: var(--surface-2); border: 1.5px solid var(--purple); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 6px; text-align: center; font-size: 11.5px; cursor: pointer; }
-    .chip-row { display: flex; gap: 8px; overflow-x: auto; margin: 10px 0; }
-    .chip { padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--yellow); background: var(--surface-2); color: var(--text); cursor: pointer; white-space: nowrap; }
-    .chip.active { background: var(--red); color: #fff; border-color: var(--yellow); }
-    .big-room-card { background: var(--surface); border: 1px solid rgba(250,204,21,0.35); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
-    .promo-banner { background: linear-gradient(90deg, var(--purple-dark), var(--red)); border: 2px solid var(--yellow); border-radius: 12px; padding: 11px; margin: 10px 0; text-align: center; font-weight: 800; color: var(--yellow); }
-
-    .menu-row { display: flex; align-items: center; justify-content: space-between; padding: 13px 10px; border-bottom: 1px solid rgba(255,255,255,0.08); background: rgba(29, 16, 51, 0.9); cursor: pointer; }
-    .menu-left { display: flex; align-items: center; gap: 12px; font-size: 14.5px; font-weight: 600; }
-    .ico-badge { width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 16px; background: var(--purple-dark); border: 1px solid var(--yellow); color: var(--yellow); }
-    .sec-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 8px 6px; font-size: 12.5px; color: var(--yellow); font-weight: 700; }
-
-    /* প্রোফাইল (Me) ও ব্যাক কভার ফটো */
-    .me-cover-banner { height: 125px; border-radius: 14px; background: linear-gradient(135deg, var(--purple-dark), var(--red)); background-size: cover; background-position: center; border: 2px solid var(--yellow); position: relative; margin-bottom: 36px; }
-    .me-cover-edit-btn { position: absolute; right: 10px; bottom: 10px; background: rgba(20, 10, 38, 0.85); color: var(--yellow); border: 1px solid var(--yellow); border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
-    .profile-top { display: flex; align-items: center; gap: 12px; padding: 12px 10px; background: var(--surface); border-bottom: 2px solid var(--yellow); border-radius: 14px; }
-    .av-lg { width: 64px; height: 64px; border-radius: 50%; border: 3px solid var(--yellow); background: var(--surface-2); background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; color: var(--yellow); flex-shrink: 0; }
-    .p-list-item { display: flex; justify-content: space-between; align-items: center; padding: 13px 12px; background: rgba(29, 16, 51, 0.92); border-bottom: 1px solid rgba(255,255,255,0.08); cursor: pointer; font-size: 14px; }
-    .p-gap { height: 8px; background: rgba(250, 204, 21, 0.12); }
-    .panel { display: none; background: var(--surface); border: 1px solid var(--yellow); border-radius: 14px; padding: 12px; margin: 10px 0; }
-    .panel.open { display: block; }
-
-    /* নিচের ডায়াল বার */
-    .bottom-bar { position: fixed; left: 0; right: 0; bottom: 0; height: 58px; background: var(--purple-dark); border-top: 2px solid var(--yellow); display: flex; justify-content: space-between; align-items: center; padding: 0 22px; z-index: 30; }
-    .circle-fab { width: 42px; height: 42px; border-radius: 50%; border: 2px solid var(--yellow); background: var(--red); color: var(--yellow); font-size: 20px; font-weight: 800; cursor: pointer; }
-    .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50; align-items: flex-end; justify-content: center; }
-    .modal-bg.open { display: flex; }
-    .sheet { width: 100%; max-width: 460px; background: var(--surface); border-top: 2px solid var(--yellow); border-radius: 20px 20px 0 0; padding: 16px; }
-    .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
-    .key { padding: 12px; border-radius: 10px; border: 1px solid rgba(250,204,21,0.3); background: var(--surface-2); color: var(--yellow); font-size: 18px; font-weight: 800; cursor: pointer; }
+    .bot-nav { position: fixed; bottom: 0; left: 0; right: 0; height: 60px; background: var(--purple-deep); border-top: 2px solid var(--yellow); display: grid; grid-template-columns: repeat(4, 1fr); z-index: 35; }
+    .bot-nav button { background: none; border: none; color: var(--muted); font-size: 12px; font-weight: 800; cursor: pointer; }
+    .bot-nav button.active { color: var(--yellow); }
   </style>
 </head>
 <body>
+  <div class="premium-ribbon">👑 RS VOICE CALL PREMIUM • GOLD • RED • PURPLE EDITION 👑</div>
+  <div id="toastBar" class="toast-bar"></div>
 
   <!-- লগইন / রেজিস্ট্রেশন -->
-  <div id="authWrap" class="auth-wrap">
-    <div class="auth-box">
-      <div class="auth-title">⚡ RS VOICE CALL</div>
-      <div class="auth-sub">হলুদ • লাল • বেগুনি প্রিমিয়াম ফ্যামিলি কানেক্ট</div>
-      <div id="refAlert" class="ref-alert"></div>
+  <div id="authView" class="auth-card">
+    <div class="brand-title">⚡ RS VOICE CALL</div>
+    <p style="text-align:center; font-size:12px; color:var(--muted); margin:4px 0 12px;">নতুন রেজিস্ট্রেশন করুন — নিজের আলাদা অ্যাকাউন্ট ও কোড পাবেন</p>
+    <div id="refInfoBox" style="display:none; background:rgba(250,204,21,0.15); border:1px solid var(--yellow); color:var(--yellow); padding:8px; border-radius:10px; font-size:12px; text-align:center; margin-bottom:10px;"></div>
 
-      <div class="grid-2" style="margin-bottom: 12px;">
-        <button id="btnShowReg" class="btn btn-yellow">রেজিস্ট্রেশন</button>
-        <button id="btnShowLogin" class="btn btn-soft">লগইন</button>
-      </div>
-
-      <form id="regForm">
-        <div class="field"><label>নাম</label><input id="regName" type="text" placeholder="আপনার নাম" required /></div>
-        <div class="field"><label>ফোন নম্বর</label><input id="regPhone" type="tel" placeholder="01XXXXXXXXX" required /></div>
-        <div class="field"><label>পাসওয়ার্ড</label><input id="regPass" type="password" placeholder="পাসওয়ার্ড দিন" required /></div>
-        <div class="field"><label>রেফারেল কোড (ঐচ্ছিক)</label><input id="regRef" type="text" placeholder="রেফারেল কোড" /></div>
-        <button type="submit" class="btn btn-yellow">নতুন আইডি তৈরি করুন</button>
-      </form>
-
-      <form id="loginForm" style="display:none;">
-        <div class="field"><label>ফোন নম্বর</label><input id="loginPhone" type="tel" placeholder="01XXXXXXXXX" required /></div>
-        <div class="field"><label>পাসওয়ার্ড</label><input id="loginPass" type="password" placeholder="পাসওয়ার্ড" required /></div>
-        <button type="submit" class="btn btn-red">লগইন করুন</button>
-      </form>
-      <p id="authErr" style="color: var(--yellow); font-size: 12px; text-align: center; margin-top: 8px;"></p>
+    <div class="grid-2" style="margin-bottom:12px;">
+      <button id="tabRegBtn" class="btn btn-y">রেজিস্ট্রেশন</button>
+      <button id="tabLoginBtn" class="btn btn-s">লগইন</button>
     </div>
+
+    <form id="registerForm">
+      <div class="field"><label>নাম</label><input id="regName" type="text" required /></div>
+      <div class="field"><label>ফোন নম্বর</label><input id="regPhone" type="tel" required /></div>
+      <div class="field"><label>পাসওয়ার্ড</label><input id="regPass" type="password" required /></div>
+      <div class="field"><label>রেফারেল কোড (ঐচ্ছিক)</label><input id="regRef" type="text" /></div>
+      <button type="submit" class="btn btn-y">অ্যাকাউন্ট খুলুন</button>
+    </form>
+
+    <form id="loginForm" style="display:none;">
+      <div class="field"><label>ফোন নম্বর</label><input id="loginPhone" type="tel" required /></div>
+      <div class="field"><label>পাসওয়ার্ড</label><input id="loginPass" type="password" required /></div>
+      <button type="submit" class="btn btn-r">লগইন করুন</button>
+    </form>
   </div>
 
   <!-- মূল অ্যাপ -->
-  <div id="appWrap" style="display:none;">
-    <header class="top-header">
-      <div class="top-row">
-        <div class="me-mini" id="openProfileBtn">
-          <div class="av-sm" id="topAvatar">RS</div>
-          <div>
-            <div style="font-size:13.5px; font-weight:800; color:var(--yellow);" id="topName">RS RANA</div>
-            <div style="font-size:10.5px; color:var(--muted);">ID: <span id="topCode"></span></div>
-          </div>
+  <div id="appView" style="display:none;">
+    <header class="app-hdr">
+      <div class="flex-c">
+        <div class="av" id="hdrAv">RS</div>
+        <div>
+          <strong id="hdrName" style="color:var(--yellow); font-size:14px;"></strong>
+          <div style="font-size:11px; color:var(--muted);" id="hdrPhone"></div>
         </div>
-        <span class="code-pill" id="topRefBadge">রেফার লিংক কপি</span>
       </div>
-
-      <div class="tab-strip">
-        <button class="tab-btn active" data-tab="tab-chats" title="চ্যাট ও কল লিস্ট">💬</button>
-        <button class="tab-btn" data-tab="tab-rooms" title="রুম ও গ্রুপ">🎙️</button>
-        <button class="tab-btn" data-tab="tab-contacts" title="কন্ট্যাক্টস">👥</button>
-        <button class="tab-btn" data-tab="tab-me" title="প্রোফাইল">👤</button>
-      </div>
+      <span class="code-badge">ID: <span id="hdrCode"></span></span>
     </header>
 
     <main class="wrap">
-      <!-- ১. হোম / চ্যাট ও কল লিস্ট -->
-      <section id="tab-chats" class="page active">
-        <div class="story-bar">
-          <div class="story-item" id="addStoryBtn">
-            <div class="story-circle">📷<span class="plus-badge">+</span></div>
-            <span>Story</span>
+      <!-- ১. চ্যাট ও ফ্রেন্ড -->
+      <section id="page-chat" class="page active">
+        <div class="banner-box">
+          <h4>🔥 প্রিমিয়াম মেসেঞ্জার ও কলিং হাব</h4>
+          <p>ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট হওয়ার পর মেসেজ, ভয়েস কল ও ভিডিও কল করুন। চ্যাটের ভেতর থেকে শুধু ওই চ্যাটের ব্যাকগ্রাউন্ড ছবি বদলান।</p>
+        </div>
+
+        <div id="chatBox" class="chat-box">
+          <div class="chat-top">
+            <div class="flex-c" id="chatPeerInfoBtn" style="cursor:pointer;">
+              <div class="av" id="chatPeerAv" style="width:36px; height:36px;"></div>
+              <div>
+                <strong id="chatPeerName" style="color:var(--yellow); font-size:13.5px;"></strong>
+                <div style="font-size:11px; color:var(--muted);" id="chatPeerSub"></div>
+              </div>
+            </div>
+            <div class="flex-c" style="gap:5px;">
+              <button class="btn btn-y" style="width:auto; padding:5px 8px; font-size:12px;" id="chatVoiceBtn">📞</button>
+              <button class="btn btn-p" style="width:auto; padding:5px 8px; font-size:12px;" id="chatVideoBtn">🎥</button>
+              <button class="btn btn-s" style="width:auto; padding:5px 8px; font-size:12px;" id="chatBgBtn" title="শুধু এই চ্যাটের ব্যাকগ্রাউন্ড">🖼️</button>
+              <button class="btn btn-r" style="width:auto; padding:5px 8px; font-size:12px;" id="closeChatBtn">✕</button>
+              <input id="chatBgInput" type="file" accept="image/*" style="display:none;" />
+            </div>
           </div>
-          <div class="story-item" id="openDiscoverBtn">
-            <div class="story-circle"><span class="fof-tag">FOF</span>✨</div>
-            <span>Discover</span>
+
+          <div id="chatMsgs" class="chat-msgs"></div>
+
+          <div class="chat-bar">
+            <input id="chatInput" type="text" placeholder="মেসেজ লিখুন..." />
+            <button class="btn btn-r" style="width:auto; padding:0 14px; border-radius:999px;" id="sendMsgBtn">পাঠান</button>
           </div>
         </div>
-        <p style="font-size:11px; color:var(--muted); margin-bottom:6px;">টিপস: কারও নামের ওপর চাপ দিন বা ক্লিক করে মেসেঞ্জার চ্যাট খুলুন।</p>
-        <div id="recentList"></div>
+
+        <div class="card">
+          <h4 style="color:var(--yellow); margin-bottom:8px;">ফ্রেন্ড লিস্ট</h4>
+          <div id="friendListBox"></div>
+        </div>
       </section>
 
-      <!-- ২. রুম ও গ্রুপ -->
-      <section id="tab-rooms" class="page">
-        <div class="sub-tabs">
-          <div class="sub-tab active" id="subRoom">Room & Group</div>
-          <div class="sub-tab" id="subExplore">Explore</div>
+      <!-- ২. অ্যাড ফ্রেন্ড ও রিকোয়েস্ট -->
+      <section id="page-friends" class="page">
+        <div class="card">
+          <h4 style="color:var(--yellow); margin-bottom:8px;">নম্বর বা কোড দিয়ে ফ্রেন্ড খুঁজুন</h4>
+          <div style="display:flex; gap:8px;">
+            <input id="searchInput" type="text" placeholder="ফোন নম্বর বা ৬ ডিজিটের কোড দিন" style="flex:1; padding:10px; border-radius:10px; border:1px solid rgba(250,204,21,0.35); background:var(--surface-2); color:var(--text);" />
+            <button class="btn btn-y" style="width:auto; padding:0 14px;" id="searchBtn">সার্চ</button>
+          </div>
+          <div id="searchResultBox" style="margin-top:10px;"></div>
         </div>
 
-        <div style="font-size:13px; font-weight:700; color:var(--yellow); margin-bottom:6px;">My Room / Group</div>
-        <div class="room-strip" id="myRoomStrip"></div>
-
-        <div style="font-size:13px; font-weight:700; color:var(--yellow); margin-top:8px;">Recommended Room</div>
-        <div class="chip-row" id="roomChips">
-          <button class="chip active" data-cat="Trending">🔥 Trending</button>
-          <button class="chip" data-cat="Nearby">📍 Nearby</button>
-          <button class="chip" data-cat="লুডু">🎲 লুডু</button>
-          <button class="chip" data-cat="গেম">🎮 গেম</button>
+        <div class="card">
+          <h4 style="color:var(--yellow); margin-bottom:8px;">আগত ফ্রেন্ড রিকোয়েস্ট</h4>
+          <div id="incomingListBox"></div>
         </div>
-
-        <div class="promo-banner">⭐ RS VOICE PREMIUM • VIP ROOMS & GROUPS ⭐</div>
-        <div id="roomListBox"></div>
       </section>
 
-      <!-- ৩. কন্ট্যাক্টস -->
-      <section id="tab-contacts" class="page">
-        <div class="menu-row" id="menuNewContact">
-          <div class="menu-left"><span class="ico-badge">👤+</span><span>New Contacts</span></div>
-          <span>›</span>
-        </div>
-        <div class="menu-row" id="menuNewGroup">
-          <div class="menu-left"><span class="ico-badge">👥+</span><span>New Group</span></div>
-          <span>›</span>
-        </div>
-        <div class="p-gap"></div>
-        <div class="menu-row" id="menuCallHistory">
-          <div class="menu-left"><span class="ico-badge">📞</span><span>Call History</span></div>
-          <span>›</span>
-        </div>
-        <div class="menu-row" id="menuGroups">
-          <div class="menu-left"><span class="ico-badge">👨‍👩‍👧‍👦</span><span>Groups</span></div>
-          <span>›</span>
-        </div>
-        <div class="menu-row" id="menuChannels">
-          <div class="menu-left"><span class="ico-badge">⭐</span><span>Channels</span></div>
-          <span>›</span>
+      <!-- ৩. গ্রুপ ভয়েস, কল ও স্ক্রিন শেয়ার -->
+      <section id="page-groups" class="page">
+        <div class="banner-box">
+          <h4>👥 গ্রুপ কল, ভয়েস ও স্ক্রিন শেয়ার</h4>
+          <p>নতুন গ্রুপ তৈরি করে গ্রুপ মেসেজ, গ্রুপ ভয়েস, গ্রুপ ভিডিও এবং লাইভ স্ক্রিন শেয়ার চালু করুন।</p>
         </div>
 
-        <div class="sec-head">
-          <span>Sort by status</span>
-          <span id="sortToggleBtn" style="cursor:pointer;">⇅</span>
+        <div class="card">
+          <h4 style="color:var(--yellow); margin-bottom:8px;">নতুন গ্রুপ তৈরি করুন</h4>
+          <div class="field"><label>গ্রুপের নাম</label><input id="newGroupName" type="text" placeholder="যেমন: ফ্যামিলি আড্ডা গ্রুপ" /></div>
+          <div class="field"><label>ফ্রেন্ডের নম্বর যুক্ত করুন (কমা দিয়ে একাধিক নম্বর)</label><input id="newGroupMembers" type="text" placeholder="017xxxxxxxx, 018xxxxxxxx" /></div>
+          <button class="btn btn-p" id="createGroupBtn">গ্রুপ তৈরি করুন</button>
         </div>
-        <div id="contactListBox"></div>
+
+        <div class="card">
+          <h4 style="color:var(--yellow); margin-bottom:8px;">আমার গ্রুপসমূহ</h4>
+          <div id="groupsListBox"></div>
+        </div>
       </section>
 
-      <!-- ৪. প্রোফাইল (Me) -->
-      <section id="tab-me" class="page">
-        <div class="me-cover-banner" id="meCoverBanner">
-          <button class="me-cover-edit-btn" id="quickCoverBtn">🖼️ ব্যাক কভার বদলান</button>
-          <input id="quickCoverInput" type="file" accept="image/*" style="display:none;" />
-        </div>
-
-        <div class="profile-top">
-          <div class="av-lg" id="meAvatar">RS</div>
-          <div style="flex:1; min-width:0;">
-            <div style="font-size:17px; font-weight:800; color:var(--yellow);" id="meName">⚡ RS RANA</div>
-            <div style="font-size:12px; color:var(--muted);">Voice ID: <span id="meCode"></span></div>
-            <div style="font-size:12px; color:var(--muted);">Phone: <span id="mePhone"></span> 🛡️</div>
-            <div style="font-size:12px; color:var(--text); margin-top:3px;" id="meBio"></div>
+      <!-- ৪. প্রোফাইল ও সেটিংস -->
+      <section id="page-profile" class="page">
+        <div class="card">
+          <div id="coverPreview" style="height:120px; border-radius:12px; background:linear-gradient(135deg,var(--purple-deep),var(--red)); background-size:cover; background-position:center; border:2px solid var(--yellow); margin-bottom:10px;"></div>
+          <div class="flex-c">
+            <div class="av" id="profAvPreview" style="width:60px; height:60px;"></div>
+            <div>
+              <h3 id="profNameView" style="color:var(--yellow);"></h3>
+              <div style="font-size:12px; color:var(--muted);">নম্বর: <span id="profPhoneView"></span> • কোড: <span id="profCodeView"></span></div>
+              <div style="font-size:12px; margin-top:4px;" id="profBioView"></div>
+            </div>
           </div>
-        </div>
 
-        <div class="p-list-item" id="meSwitchAcc"><span>⇄ Switch Account</span><span>›</span></div>
-        <div class="p-gap"></div>
-        <div class="p-list-item" id="meSecurity"><span>🛡️ Security & Privacy</span><span>›</span></div>
-        <div class="p-list-item" id="meOpenSettings"><span>⚙️ Settings (ছবি, ব্যাক কভার, বায়ো)</span><span>›</span></div>
-        <div class="p-gap"></div>
-        <div class="p-list-item" id="meMarket"><span>🏪 Marketplace</span><span>›</span></div>
-        <div class="p-list-item" id="meVoice"><span>🎙️ RS Voice</span><span>👑 ⭐ 💜 ›</span></div>
-        <div class="p-list-item" id="mePremium"><span>👑 Premium</span><span>›</span></div>
-        <div class="p-list-item" id="meFiles"><span>📁 My Files</span><span>›</span></div>
-        <div class="p-gap"></div>
-        <div class="p-list-item" id="meBubble"><span>🫧 iBubble</span><span>›</span></div>
-        <div class="p-list-item" id="meShare"><span>↗ Share Link</span><span id="meShareShort">›</span></div>
-        <div class="p-list-item" id="meHelp"><span>💬 Help & Feedback</span><span>›</span></div>
-
-        <div id="meSettingsPanel" class="panel">
-          <h4 style="color:var(--yellow); margin-bottom:8px;">প্রোফাইল ও ব্যাক কভার সেটিংস</h4>
-          <div class="field"><label>নাম</label><input id="editName" type="text" /></div>
-          <div class="field"><label>বায়ো</label><textarea id="editBio" rows="2"></textarea></div>
-          <div class="field"><label>প্রোফাইল ছবি</label><input id="editAvatarFile" type="file" accept="image/*" /></div>
-          <div class="field"><label>ব্যাক কভার ফটো</label><input id="editCoverFile" type="file" accept="image/*" /></div>
-          <div class="grid-2" style="margin-top:8px;">
-            <button class="btn btn-yellow" id="saveMeSettingsBtn">সেভ করুন</button>
-            <button class="btn btn-soft" id="clearMeCoverBtn">কভার রিসেট</button>
+          <div style="margin-top:10px; background:var(--surface-2); padding:8px 10px; border-radius:10px; font-size:12px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span id="refLinkText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+            <button class="btn btn-y" style="width:auto; padding:5px 10px; font-size:11px;" id="copyRefBtn">কপি</button>
           </div>
-          <button class="btn btn-red" id="doLogoutBtn" style="margin-top:8px;">লগআউট</button>
+
+          <div id="saveStatusBox" style="display:none; margin-top:10px; padding:10px; border-radius:10px; font-size:12.5px; font-weight:700;"></div>
+
+          <div class="field" style="margin-top:12px;"><label>নাম</label><input id="setNameInput" type="text" /></div>
+          <div class="field"><label>বায়ো</label><textarea id="setBioInput" rows="2"></textarea></div>
+          <div class="field"><label>প্রোফাইল ছবি</label><input id="setAvatarInput" type="file" accept="image/*" /></div>
+          <div class="field"><label>ব্যাক কভার ছবি</label><input id="setCoverInput" type="file" accept="image/*" /></div>
+
+          <div class="grid-2">
+            <button class="btn btn-y" id="saveProfileBtn">সেভ করুন</button>
+            <button class="btn btn-r" id="logoutBtn">লগআউট</button>
+          </div>
         </div>
       </section>
     </main>
 
-    <!-- ফুল মেসেঞ্জার চ্যাট স্ক্রিন (ব্যক্তি বা রুম/গ্রুপ উভয়ের জন্য) -->
-    <div id="messengerOverlay" class="messenger-overlay">
-      <div class="msg-top">
-        <div class="msg-top-left" id="msgHeaderProfileTrigger">
-          <button class="icon-action-btn" id="closeMessengerBtn" onclick="event.stopPropagation();">←</button>
-          <div class="av-sm" id="msgPeerAvatar">LA</div>
-          <div>
-            <div class="msg-peer-name" id="msgPeerName">Laboni Apa</div>
-            <div class="msg-peer-sub" id="msgPeerSub">Tap name/photo for profile</div>
-          </div>
-        </div>
-        <div class="msg-top-actions">
-          <button class="icon-action-btn" id="msgAudioCallBtn" title="Audio Call">📞</button>
-          <button class="icon-action-btn" id="msgVideoCallBtn" title="Video Call">🎥</button>
-          <button class="icon-action-btn" id="msgBgPickBtn" title="শুধু এই চ্যাটের ব্যাকগ্রাউন্ড ফটো">🖼️</button>
-          <button class="icon-action-btn" id="msgBgClearBtn" title="চ্যাট ব্যাকগ্রাউন্ড রিসেট">↺</button>
-          <input id="msgBgFileInput" type="file" accept="image/*" style="display:none;" />
-        </div>
+    <!-- কল / ভিডিও কল / স্ক্রিন শেয়ার স্ক্রিন -->
+    <div id="callScreen" class="call-screen">
+      <div style="text-align:center;">
+        <h3 id="callPeerTitle" style="color:var(--yellow);"></h3>
+        <p id="callStateLabel" style="font-size:13px; color:var(--muted); margin-top:4px;"></p>
       </div>
-
-      <div id="msgCanvas" class="msg-canvas">
-        <div class="date-pill" id="msgDatePill">Today</div>
-        <div id="msgBubblesWrap" style="display:flex; flex-direction:column; gap:8px;"></div>
+      <div style="display:flex; flex-direction:column; align-items:center; gap:10px; width:100%;">
+        <video id="remoteMedia" autoplay playsinline></video>
+        <video id="localMedia" autoplay playsinline muted style="max-width:150px;"></video>
       </div>
-
-      <div class="msg-bottom">
-        <div class="msg-input-box">
-          <span>😊</span>
-          <input id="msgComposerInput" type="text" placeholder="Message" />
-          <span id="msgAttachPhotoBtn" style="cursor:pointer;">🖼️</span>
-          <input id="msgInlinePhotoInput" type="file" accept="image/*" style="display:none;" />
-        </div>
-        <button class="send-circle" id="msgSendBtn">➤</button>
+      <div class="grid-2" style="width:100%; max-width:360px; margin:0 auto;">
+        <button class="btn btn-y" id="answerCallBtn" style="display:none;">রিসিভ করুন</button>
+        <button class="btn btn-r" id="endCallBtn">কল কাটুন</button>
       </div>
     </div>
 
-    <!-- ক্লিক করা ব্যক্তির প্রোফাইল ভিউ মোডাল -->
-    <div id="profileViewModal" class="profile-view-modal">
-      <div class="pv-card">
-        <div class="pv-cover" id="pvCover"></div>
-        <div class="pv-body">
-          <div class="pv-av" id="pvAvatar">LA</div>
-          <h3 id="pvName" style="color:var(--yellow);"></h3>
-          <p id="pvMeta" style="font-size:12px; color:var(--muted); margin:4px 0;"></p>
-          <p id="pvBio" style="font-size:13px; background:var(--surface-2); padding:10px; border-radius:10px; margin:10px 0;"></p>
-          <div class="grid-2">
-            <button class="btn btn-yellow" id="pvCallBtn">📞 কল দিন</button>
-            <button class="btn btn-red" id="pvCloseBtn">বন্ধ করুন</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ডায়াল প্যাড মোডাল -->
-    <div id="dialModal" class="modal-bg">
-      <div class="sheet">
-        <div style="display:flex; justify-content:space-between; align-items:center; background:var(--surface-2); padding:10px 12px; border-radius:10px; border:1px solid var(--yellow);">
-          <div id="dialNumberView" style="font-size:20px; font-weight:800; color:var(--yellow);"></div>
-          <button class="btn btn-soft" style="width:auto; padding:5px 10px;" id="dialDelBtn">⌫</button>
-        </div>
-        <div class="keypad" id="dialPadKeys"></div>
-        <div class="grid-2">
-          <button class="btn btn-red" id="dialCallNowBtn">📞 কল দিন</button>
-          <button class="btn btn-soft" id="dialCloseBtn">বন্ধ</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="bottom-bar">
-      <button class="circle-fab" id="openDialPadBtn" title="ডায়াল প্যাড">+</button>
-      <button class="circle-fab" id="openCodeSearchBtn" title="কোড সার্চ">🔍</button>
-    </div>
+    <nav class="bot-nav">
+      <button class="active" data-page="page-chat">💬 চ্যাট</button>
+      <button data-page="page-friends">➕ ফ্রেন্ড</button>
+      <button data-page="page-groups">👥 গ্রুপ</button>
+      <button data-page="page-profile">👤 প্রোফাইল</button>
+    </nav>
   </div>
 
   <script src="/app.js"></script>
