@@ -1,5 +1,5 @@
-const DB_KEY = "rs_vc_theme_db_v1";
-const SESS_KEY = "rs_vc_theme_sess_v1";
+const DB_KEY = "rs_vc_messenger_db_v2";
+const SESS_KEY = "rs_vc_messenger_sess_v2";
 
 function readDB() {
   try { return JSON.parse(localStorage.getItem(DB_KEY)) || {}; }
@@ -23,6 +23,23 @@ function saveMe(user) {
   writeDB(db);
 }
 
+// দুইজন ইউজারের মধ্যে মেসেজ সিঙ্ক (একই ব্রাউজারে অপর ইউজার থাকলে তার ইনবক্সেও মেসেজ যাবে)
+function deliverMessageToPeer(senderPhone, senderName, targetKey, msgObj) {
+  const db = readDB();
+  if (db[targetKey]) {
+    if (!db[targetKey].threads) db[targetKey].threads = {};
+    if (!db[targetKey].threads[senderPhone]) db[targetKey].threads[senderPhone] = [];
+    db[targetKey].threads[senderPhone].push({
+      fromMe: false,
+      senderName,
+      text: msgObj.text,
+      image: msgObj.image || "",
+      time: msgObj.time
+    });
+  }
+  writeDB(db);
+}
+
 function randCode() {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
@@ -30,6 +47,10 @@ function randCode() {
 function shortInitials(name) {
   const parts = (name || "RS").trim().split(/\s+/);
   return parts.length > 1 ? (parts[0][0] + parts[1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
+}
+
+function nowTime() {
+  return new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
 
 // রেফারেল লিংক (?ref=) থাকলে পুরোনো সেশন ক্লিয়ার করে আলাদা রেজিস্ট্রেশন দেখাবে
@@ -64,7 +85,7 @@ if (refCode) {
   document.getElementById("regRef").value = refCode;
   const alertEl = document.getElementById("refAlert");
   alertEl.style.display = "block";
-  alertEl.textContent = `রেফারেল কোড: ${refCode} — নিজের আলাদা রেজিস্ট্রেশন সম্পন্ন করুন।`;
+  alertEl.textContent = `রেফারেল কোড: ${refCode} — নিজের আলাদা অ্যাকাউন্ট খুলুন।`;
   showRegTab();
 }
 
@@ -88,25 +109,37 @@ regForm.onsubmit = (e) => {
     password,
     code: randCode(),
     referredBy,
-    bio: "RS Voice Call • Family & Voice Rooms",
+    bio: "RS Voice Call • ফ্যামিলি ভয়েস ও মেসেঞ্জার",
     avatar: "",
-    bg: "",
+    cover: "",
     locked: false,
-    myRooms: ["RS Family Room"],
+    myRooms: ["RS Family Group"],
     rooms: [
-      { title: "ফ্যামিলি ভয়েস আড্ডা", cat: "Trending", members: 27 },
-      { title: "লুডু চ্যালেঞ্জ রুম", cat: "লুডু", members: 19 },
-      { title: "গেমিং ও ভয়েস স্কোয়াড", cat: "গেম", members: 42 },
-      { title: "উত্তরা নেয়ারবাই রুম", cat: "Nearby", members: 14 }
+      { id: "room_family", title: "ফ্যামিলি ভয়েস গ্রুপ", cat: "Trending", members: 27, bio: "ফ্যামিলি সদস্যদের প্রাইভেট গ্রুপ চ্যাট ও ভয়েস রুম।" },
+      { id: "room_ludo", title: "লুডু চ্যালেঞ্জ গ্রুপ", cat: "লুডু", members: 19, bio: "লুডু খেলার আড্ডা ও ভয়েস রুম।" },
+      { id: "room_game", title: "গেমিং ও ভয়েস গ্রুপ", cat: "গেম", members: 42, bio: "গেমিং স্কোয়াড রুম ও চ্যাট।" },
+      { id: "room_near", title: "উত্তরা নেয়ারবাই গ্রুপ", cat: "Nearby", members: 14, bio: "কাছের সদস্যদের গ্রুপ।" }
     ],
     contacts: [
-      { name: "Family Support", phone: "01951639460", status: "Online", note: "Audio call", time: "Today" }
+      {
+        id: "01951639460",
+        name: "Laboni Apa",
+        phone: "01951639460",
+        code: "580525",
+        avatar: "",
+        cover: "",
+        bio: "RS Voice Call Member",
+        status: "Last seen Today",
+        note: "Tap to open Messenger",
+        time: "Today"
+      }
     ],
-    chats: {
+    threads: {
       "01951639460": [
-        { fromMe: false, text: "RS Voice Call-এ আপনাকে স্বাগতম!" }
+        { fromMe: false, senderName: "Laboni Apa", text: "হ্যালো! এখানে মেসেজ করলে সাথে সাথে দেখা যাবে।", time: "11:45 AM" }
       ]
-    }
+    },
+    chatWallpapers: {}
   };
 
   db[phone] = newUser;
@@ -143,23 +176,25 @@ function boot() {
   renderAll();
 }
 
-let activeChatPhone = "01951639460";
 let selectedRoomCat = "Trending";
+let currentThreadTarget = null; // { id, name, phone, code, avatar, cover, bio, isGroup }
 
 function renderAll() {
   const u = getMe();
-  document.body.style.backgroundImage = u.bg ? `url("${u.bg}")` : "none";
-
   document.getElementById("topName").textContent = u.name;
   document.getElementById("topCode").textContent = u.code;
   document.getElementById("meName").textContent = `⚡ ${u.name}`;
   document.getElementById("meCode").textContent = u.code;
   document.getElementById("mePhone").textContent = u.phone;
   document.getElementById("meBio").textContent = u.bio || "";
-  document.getElementById("meShareShort").textContent = `ref=${u.code} ›`;
 
   document.getElementById("editName").value = u.name;
   document.getElementById("editBio").value = u.bio || "";
+
+  const coverEl = document.getElementById("meCoverBanner");
+  coverEl.style.backgroundImage = u.cover
+    ? `url("${u.cover}")`
+    : "linear-gradient(135deg, var(--purple-dark), var(--red))";
 
   [document.getElementById("topAvatar"), document.getElementById("meAvatar")].forEach((el) => {
     if (u.avatar) {
@@ -171,102 +206,301 @@ function renderAll() {
     }
   });
 
-  renderRecentAndContacts();
+  renderHomeAndContacts();
   renderRooms();
-  renderChatBox();
 }
 
-function renderRecentAndContacts() {
+function renderHomeAndContacts() {
   const u = getMe();
   const recentEl = document.getElementById("recentList");
   const contactEl = document.getElementById("contactListBox");
 
-  const items = [
-    { name: `${u.name} (You)`, phone: u.phone, note: `Ref ID: ${u.code}`, time: "Now", status: "Online" },
-    ...u.contacts
+  // রেজিস্টার্ড অন্য ইউজারদেরও লিস্টে দেখানো যাতে সত্যিকারের মেসেঞ্জার চ্যাট হয়
+  const allDbUsers = Object.values(readDB()).filter((x) => x.phone !== u.phone);
+  const mergedPeople = [...u.contacts];
+  allDbUsers.forEach((other) => {
+    if (!mergedPeople.some((m) => m.phone === other.phone)) {
+      mergedPeople.push({
+        id: other.phone,
+        name: other.name,
+        phone: other.phone,
+        code: other.code,
+        avatar: other.avatar || "",
+        cover: other.cover || "",
+        bio: other.bio || "RS Voice Call User",
+        status: "Online",
+        note: `ID: ${other.code}`,
+        time: "Now"
+      });
+    }
+  });
+
+  const rows = [
+    {
+      id: u.phone,
+      name: `${u.name} (You)`,
+      phone: u.phone,
+      code: u.code,
+      avatar: u.avatar || "",
+      cover: u.cover || "",
+      bio: u.bio || "",
+      note: `Ref ID: ${u.code}`,
+      time: "Now",
+      status: "Online"
+    },
+    ...mergedPeople
   ];
 
-  recentEl.innerHTML = items.map((c) => `
-    <div class="row-item" onclick="openChatWith('${c.phone}','${c.name}')">
-      <div class="row-left">
-        <div class="av-md">${shortInitials(c.name)}</div>
-        <div class="row-meta">
-          <strong>${c.name}</strong>
-          <small>${c.note || c.status}</small>
+  recentEl.innerHTML = rows.map((c) => {
+    const avStyle = c.avatar ? `style="background-image:url('${c.avatar}')"` : "";
+    const avText = c.avatar ? "" : shortInitials(c.name);
+    return `
+      <div class="row-item" data-target-id="${c.id}">
+        <div class="row-left">
+          <div class="av-md" ${avStyle}>${avText}</div>
+          <div class="row-meta">
+            <strong>${c.name}</strong>
+            <small>${c.note || c.status}</small>
+          </div>
+        </div>
+        <div class="row-right">
+          <span class="time-lbl">${c.time || ""}</span>
+          <button class="call-ico-btn" onclick="event.stopPropagation(); placeCall('${c.phone}','${c.name}')">📞</button>
         </div>
       </div>
-      <div class="row-right">
-        <span class="time-lbl">${c.time || ""}</span>
+    `;
+  }).join("");
+
+  recentEl.querySelectorAll(".row-item").forEach((el) => {
+    const tid = el.dataset.targetId;
+    const person = rows.find((x) => String(x.id) === String(tid));
+    let pressTimer = null;
+    el.addEventListener("touchstart", () => {
+      pressTimer = setTimeout(() => openMessengerFor(person, false), 420);
+    });
+    el.addEventListener("touchend", () => clearTimeout(pressTimer));
+    el.addEventListener("click", () => openMessengerFor(person, false));
+  });
+
+  contactEl.innerHTML = rows.map((c) => {
+    const avStyle = c.avatar ? `style="background-image:url('${c.avatar}')"` : "";
+    const avText = c.avatar ? "" : shortInitials(c.name);
+    return `
+      <div class="row-item" onclick='openProfileModal(${JSON.stringify({
+        name: c.name,
+        phone: c.phone,
+        code: c.code || "",
+        avatar: c.avatar || "",
+        cover: c.cover || "",
+        bio: c.bio || "RS Voice Call Member"
+      })})'>
+        <div class="row-left">
+          <div class="av-md" ${avStyle}>${avText}</div>
+          <div class="row-meta">
+            <strong>${c.name}</strong>
+            <small style="color:var(--yellow);">● ${c.status || "Online"} (প্রোফাইল দেখতে চাপুন)</small>
+          </div>
+        </div>
         <button class="call-ico-btn" onclick="event.stopPropagation(); placeCall('${c.phone}','${c.name}')">📞</button>
       </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+}
 
-  contactEl.innerHTML = items.map((c) => `
-    <div class="row-item">
-      <div class="row-left">
-        <div class="av-md">${shortInitials(c.name)}</div>
-        <div class="row-meta">
-          <strong>${c.name}</strong>
-          <small style="color:var(--yellow);">● ${c.status || "Online"}</small>
+// মেসেঞ্জার চ্যাট খোলা (ব্যক্তি ও গ্রুপ/রুম উভয়ের জন্য)
+window.openMessengerFor = function (target, isGroup) {
+  currentThreadTarget = { ...target, isGroup: !!isGroup };
+  const overlay = document.getElementById("messengerOverlay");
+  overlay.classList.add("open");
+
+  document.getElementById("msgPeerName").textContent = target.name;
+  document.getElementById("msgPeerSub").textContent = isGroup
+    ? "Group Chat • ছবি/নাম চেপে তথ্য দেখুন"
+    : `${target.status || "Active now"} • প্রোফাইলে ক্লিক করুন`;
+
+  const peerAv = document.getElementById("msgPeerAvatar");
+  if (target.avatar) {
+    peerAv.style.backgroundImage = `url("${target.avatar}")`;
+    peerAv.textContent = "";
+  } else {
+    peerAv.style.backgroundImage = "none";
+    peerAv.textContent = shortInitials(target.name);
+  }
+
+  applyThreadWallpaper();
+  renderThreadMessages();
+};
+
+function applyThreadWallpaper() {
+  const u = getMe();
+  const key = currentThreadTarget?.id;
+  const canvas = document.getElementById("msgCanvas");
+  const wall = (u.chatWallpapers && key && u.chatWallpapers[key]) || "";
+  canvas.style.backgroundImage = wall
+    ? `linear-gradient(rgba(16,8,30,0.45), rgba(16,8,30,0.45)), url("${wall}")`
+    : "linear-gradient(180deg, #1d1033, #120921)";
+}
+
+function renderThreadMessages() {
+  const u = getMe();
+  const key = currentThreadTarget?.id;
+  if (!u.threads) u.threads = {};
+  const list = u.threads[key] || [];
+  const wrap = document.getElementById("msgBubblesWrap");
+
+  wrap.innerHTML = list.length
+    ? list.map((m) => `
+      <div class="bubble-row ${m.fromMe ? "me" : "other"}">
+        <div class="msg-bubble">
+          ${!m.fromMe && currentThreadTarget.isGroup ? `<div style="font-size:10.5px; color:var(--yellow); font-weight:700; margin-bottom:2px;">${m.senderName || "Member"}</div>` : ""}
+          ${m.image ? `<img src="${m.image}" style="max-width:100%; border-radius:10px; margin-bottom:4px; display:block;" />` : ""}
+          <div>${m.text || ""}</div>
+          <div class="msg-time">${m.time || ""}</div>
         </div>
       </div>
-      <button class="call-ico-btn" onclick="placeCall('${c.phone}','${c.name}')">📞</button>
-    </div>
-  `).join("");
+    `).join("")
+    : `<div class="date-pill">কথোপকথন শুরু করুন</div>`;
+
+  const canvas = document.getElementById("msgCanvas");
+  canvas.scrollTop = canvas.scrollHeight;
 }
 
-window.openChatWith = function (phone, name) {
-  activeChatPhone = phone;
-  document.getElementById("activeChatBox").style.display = "block";
-  document.getElementById("chatWithTitle").textContent = name;
-  renderChatBox();
+document.getElementById("closeMessengerBtn").onclick = () => {
+  document.getElementById("messengerOverlay").classList.remove("open");
 };
 
-function renderChatBox() {
-  const u = getMe();
-  const list = u.chats[activeChatPhone] || [];
-  const box = document.getElementById("chatMsgList");
-  box.innerHTML = list.length
-    ? list.map((m) => `<div class="msg ${m.fromMe ? "me" : "other"}">${m.text}</div>`).join("")
-    : `<div style="font-size:12px;color:var(--muted);">মেসেজ শুরু করুন।</div>`;
-  box.scrollTop = box.scrollHeight;
-}
+document.getElementById("msgHeaderProfileTrigger").onclick = () => {
+  if (!currentThreadTarget) return;
+  openProfileModal(currentThreadTarget);
+};
 
-document.getElementById("sendChatMsgBtn").onclick = () => {
-  const inp = document.getElementById("chatTextInput");
-  const txt = inp.value.trim();
-  if (!txt) return;
-  const u = getMe();
-  if (!u.chats[activeChatPhone]) u.chats[activeChatPhone] = [];
-  u.chats[activeChatPhone].push({ fromMe: true, text: txt });
-  saveMe(u);
+document.getElementById("msgSendBtn").onclick = () => {
+  const inp = document.getElementById("msgComposerInput");
+  const text = inp.value.trim();
+  if (!text || !currentThreadTarget) return;
+  sendMessageToCurrentThread(text, "");
   inp.value = "";
-  renderChatBox();
 };
 
-document.getElementById("closeChatBoxBtn").onclick = () => {
-  document.getElementById("activeChatBox").style.display = "none";
+function sendMessageToCurrentThread(text, imageData) {
+  const u = getMe();
+  const key = currentThreadTarget.id;
+  if (!u.threads) u.threads = {};
+  if (!u.threads[key]) u.threads[key] = [];
+
+  const msgObj = {
+    fromMe: true,
+    senderName: u.name,
+    text,
+    image: imageData || "",
+    time: nowTime()
+  };
+
+  u.threads[key].push(msgObj);
+  saveMe(u);
+
+  if (!currentThreadTarget.isGroup && currentThreadTarget.phone) {
+    deliverMessageToPeer(u.phone, u.name, currentThreadTarget.phone, msgObj);
+  }
+
+  renderThreadMessages();
+}
+
+// চ্যাটের ভেতর ছবি পাঠানো
+document.getElementById("msgAttachPhotoBtn").onclick = () => {
+  document.getElementById("msgInlinePhotoInput").click();
+};
+document.getElementById("msgInlinePhotoInput").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => sendMessageToCurrentThread("📷 ছবি পাঠিয়েছেন", r.result);
+  r.readAsDataURL(f);
 };
 
-document.getElementById("chatCallBtn").onclick = () => {
-  placeCall(activeChatPhone, document.getElementById("chatWithTitle").textContent);
+// শুধু এই মেসেঞ্জার চ্যাটের জন্য ব্যাকগ্রাউন্ড ফটো সেট করা
+document.getElementById("msgBgPickBtn").onclick = () => {
+  document.getElementById("msgBgFileInput").click();
+};
+document.getElementById("msgBgFileInput").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f || !currentThreadTarget) return;
+  const r = new FileReader();
+  r.onload = () => {
+    const u = getMe();
+    if (!u.chatWallpapers) u.chatWallpapers = {};
+    u.chatWallpapers[currentThreadTarget.id] = r.result;
+    saveMe(u);
+    applyThreadWallpaper();
+  };
+  r.readAsDataURL(f);
+};
+
+document.getElementById("msgBgClearBtn").onclick = () => {
+  if (!currentThreadTarget) return;
+  const u = getMe();
+  if (u.chatWallpapers) delete u.chatWallpapers[currentThreadTarget.id];
+  saveMe(u);
+  applyThreadWallpaper();
+};
+
+document.getElementById("msgAudioCallBtn").onclick = () => {
+  if (currentThreadTarget) placeCall(currentThreadTarget.phone || currentThreadTarget.id, currentThreadTarget.name);
+};
+document.getElementById("msgVideoCallBtn").onclick = () => {
+  if (currentThreadTarget) alert(`🎥 ভিডিও কল যাচ্ছে: ${currentThreadTarget.name}`);
+};
+
+// প্রোফাইল ভিউ মোডাল
+window.openProfileModal = function (person) {
+  document.getElementById("profileViewModal").classList.add("open");
+  document.getElementById("pvName").textContent = person.name;
+  document.getElementById("pvMeta").textContent = `ID: ${person.code || "N/A"} • Phone: ${person.phone || ""}`;
+  document.getElementById("pvBio").textContent = person.bio || "RS Voice Call ফ্যামিলি মেম্বার।";
+
+  const pvAv = document.getElementById("pvAvatar");
+  if (person.avatar) {
+    pvAv.style.backgroundImage = `url("${person.avatar}")`;
+    pvAv.textContent = "";
+  } else {
+    pvAv.style.backgroundImage = "none";
+    pvAv.textContent = shortInitials(person.name);
+  }
+
+  document.getElementById("pvCover").style.backgroundImage = person.cover
+    ? `url("${person.cover}")`
+    : "linear-gradient(135deg, var(--purple-dark), var(--red))";
+
+  document.getElementById("pvCallBtn").onclick = () => {
+    document.getElementById("profileViewModal").classList.remove("open");
+    placeCall(person.phone || person.id, person.name);
+  };
+};
+
+document.getElementById("pvCloseBtn").onclick = () => {
+  document.getElementById("profileViewModal").classList.remove("open");
 };
 
 window.placeCall = function (phone, name) {
   const u = getMe();
   u.contacts.unshift({
+    id: phone,
     name: name || phone,
     phone,
+    code: "",
+    avatar: "",
+    cover: "",
+    bio: "RS Voice Call Contact",
     status: "Online",
     note: "📞 Audio call",
-    time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" })
+    time: nowTime()
   });
   saveMe(u);
-  renderRecentAndContacts();
+  renderHomeAndContacts();
   alert(`📞 কল সংযুক্ত হচ্ছে: ${name || phone}`);
 };
 
+// রুম ও গ্রুপের ভেতরেও মেসেঞ্জার চ্যাট + ব্যাকগ্রাউন্ড ফটো
 function renderRooms() {
   const u = getMe();
   const strip = document.getElementById("myRoomStrip");
@@ -275,15 +509,16 @@ function renderRooms() {
       <div style="font-size:24px; color:var(--yellow);">+</div>
       <div>Create</div>
     </div>
-    ${u.myRooms.map((r) => `
-      <div class="room-card" onclick="alert('রুমে যুক্ত হয়েছেন: ${r}')">
-        <div style="font-size:20px;">🎙️</div>
+    ${u.myRooms.map((r, idx) => `
+      <div class="room-card" onclick="openMessengerFor({ id:'mygrp_${idx}', name:'${r.replace(/'/g, "")}', phone:'', code:'', avatar:'', cover:'', bio:'আমার তৈরি গ্রুপ / রুম' }, true)">
+        <div style="font-size:20px;">👥</div>
         <div style="color:var(--yellow); font-weight:700;">${r}</div>
       </div>
     `).join("")}
   `;
+
   document.getElementById("createRoomCard").onclick = () => {
-    const title = prompt("নতুন রুমের নাম লিখুন:");
+    const title = prompt("নতুন রুম বা গ্রুপের নাম লিখুন:");
     if (!title) return;
     const cur = getMe();
     cur.myRooms.push(title.trim());
@@ -296,11 +531,19 @@ function renderRooms() {
     <div class="big-room-card">
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <strong style="color:var(--yellow);">${x.title}</strong>
-        <span style="font-size:12px; color:var(--muted);">👤 ${x.members}</span>
+        <span style="font-size:12px; color:var(--muted);">👥 ${x.members}</span>
       </div>
       <div style="margin-top:8px; display:flex; justify-content:space-between; align-items:center;">
         <span style="font-size:12px; color:var(--muted);">${x.cat}</span>
-        <button class="btn btn-purple" style="width:auto; padding:5px 12px; font-size:12px;" onclick="alert('রুমে যোগ দিয়েছেন: ${x.title}')">Join Room</button>
+        <button class="btn btn-purple" style="width:auto; padding:5px 12px; font-size:12px;" onclick='openMessengerFor(${JSON.stringify({
+          id: x.id,
+          name: x.title,
+          phone: "",
+          code: x.cat,
+          avatar: "",
+          cover: "",
+          bio: x.bio
+        })}, true)'>Open Group Chat</button>
       </div>
     </div>
   `).join("");
@@ -324,15 +567,15 @@ document.getElementById("subExplore").onclick = () => {
   document.getElementById("subRoom").classList.remove("active");
 };
 
-// কন্ট্যাক্টস অ্যাকশন
+// কন্ট্যাক্টস মেনু
 document.getElementById("menuNewContact").onclick = () => {
   const name = prompt("কন্ট্যাক্টের নাম:");
   const phone = prompt("ফোন নম্বর বা কোড:");
   if (!name || !phone) return;
   const u = getMe();
-  u.contacts.unshift({ name: name.trim(), phone: phone.trim(), status: "Online", note: "New contact", time: "Just now" });
+  u.contacts.unshift({ id: phone.trim(), name: name.trim(), phone: phone.trim(), code: "", avatar: "", cover: "", bio: "", status: "Online", note: "New contact", time: "Just now" });
   saveMe(u);
-  renderRecentAndContacts();
+  renderHomeAndContacts();
 };
 
 document.getElementById("menuNewGroup").onclick = () => {
@@ -342,26 +585,29 @@ document.getElementById("menuNewGroup").onclick = () => {
   u.myRooms.unshift(g.trim());
   saveMe(u);
   renderRooms();
-  alert("নতুন গ্রুপ তৈরি হয়েছে: " + g);
+  switchTab("tab-rooms");
 };
 
-document.getElementById("menuCallHistory").onclick = () => {
-  alert(`মোট কল রেকর্ড: ${getMe().contacts.length} টি`);
-};
+document.getElementById("menuCallHistory").onclick = () => alert(`কল রেকর্ড: ${getMe().contacts.length} টি`);
 document.getElementById("menuGroups").onclick = () => switchTab("tab-rooms");
 document.getElementById("menuChannels").onclick = () => alert("RS Voice Official Channel সক্রিয়।");
-document.getElementById("sortToggleBtn").onclick = () => renderRecentAndContacts();
+document.getElementById("sortToggleBtn").onclick = () => renderHomeAndContacts();
 
-// প্রোফাইল ও সেটিংস
-function copyReferralLink() {
-  const u = getMe();
-  const link = `${window.location.origin}/?ref=${u.code}`;
-  navigator.clipboard?.writeText(link);
-  alert("রেফারেল লিংক কপি হয়েছে:\n" + link);
-}
+// প্রোফাইল ও ব্যাক কভার ফটো সেটিংস
+document.getElementById("quickCoverBtn").onclick = () => document.getElementById("quickCoverInput").click();
+document.getElementById("quickCoverInput").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    const u = getMe();
+    u.cover = r.result;
+    saveMe(u);
+    renderAll();
+  };
+  r.readAsDataURL(f);
+};
 
-document.getElementById("topRefBadge").onclick = copyReferralLink;
-document.getElementById("meShare").onclick = copyReferralLink;
 document.getElementById("meOpenSettings").onclick = () => {
   document.getElementById("meSettingsPanel").classList.toggle("open");
 };
@@ -381,8 +627,8 @@ document.getElementById("saveMeSettingsBtn").onclick = () => {
 
   fileToDataUrl(document.getElementById("editAvatarFile"), (av) => {
     if (av) u.avatar = av;
-    fileToDataUrl(document.getElementById("editBgFile"), (bg) => {
-      if (bg) u.bg = bg;
+    fileToDataUrl(document.getElementById("editCoverFile"), (cv) => {
+      if (cv) u.cover = cv;
       saveMe(u);
       renderAll();
       document.getElementById("meSettingsPanel").classList.remove("open");
@@ -390,9 +636,9 @@ document.getElementById("saveMeSettingsBtn").onclick = () => {
   });
 };
 
-document.getElementById("clearMeBgBtn").onclick = () => {
+document.getElementById("clearMeCoverBtn").onclick = () => {
   const u = getMe();
-  u.bg = "";
+  u.cover = "";
   saveMe(u);
   renderAll();
 };
@@ -408,19 +654,27 @@ document.getElementById("meSwitchAcc").onclick = () => {
   boot();
 };
 
+function copyReferralLink() {
+  const u = getMe();
+  const link = `${window.location.origin}/?ref=${u.code}`;
+  navigator.clipboard?.writeText(link);
+  alert("রেফারেল লিংক কপি হয়েছে:\n" + link);
+}
+
+document.getElementById("topRefBadge").onclick = copyReferralLink;
+document.getElementById("meShare").onclick = copyReferralLink;
 document.getElementById("meSecurity").onclick = () => {
   const u = getMe();
   u.locked = !u.locked;
   saveMe(u);
-  alert(u.locked ? "প্রোফাইল সিকিউরিটি লক চালু হয়েছে।" : "প্রোফাইল লক বন্ধ করা হয়েছে।");
+  alert(u.locked ? "প্রোফাইল লক চালু হয়েছে।" : "প্রোফাইল লক বন্ধ হয়েছে।");
 };
-
 document.getElementById("meMarket").onclick = () => alert("RS Marketplace শীঘ্রই আসছে।");
 document.getElementById("meVoice").onclick = () => switchTab("tab-rooms");
-document.getElementById("mePremium").onclick = () => alert("RS Premium Gold & Purple ব্যাজ সক্রিয় আছে।");
-document.getElementById("meFiles").onclick = () => alert("My Files সেকশন প্রস্তুত।");
-document.getElementById("meBubble").onclick = () => alert("iBubble ফ্লোটিং চ্যাট সক্রিয়।");
-document.getElementById("meHelp").onclick = () => alert("সাপোর্টের জন্য RS Voice Call ফ্যামিলি কোডে মেসেজ করুন।");
+document.getElementById("mePremium").onclick = () => alert("RS Premium Gold, Red & Purple ব্যাজ সক্রিয়।");
+document.getElementById("meFiles").onclick = () => alert("My Files প্রস্তুত।");
+document.getElementById("meBubble").onclick = () => alert("iBubble সক্রিয়।");
+document.getElementById("meHelp").onclick = () => alert("RS Voice Call ফ্যামিলি সাপোর্ট সক্রিয়।");
 
 document.getElementById("addStoryBtn").onclick = () => {
   const st = prompt("আপনার Story স্ট্যাটাস লিখুন:");
@@ -430,10 +684,9 @@ document.getElementById("addStoryBtn").onclick = () => {
   saveMe(u);
   renderAll();
 };
-
 document.getElementById("openDiscoverBtn").onclick = () => switchTab("tab-rooms");
 
-// ডায়াল প্যাড ও কোড সার্চ
+// ডায়াল প্যাড ও সার্চ
 const dialModal = document.getElementById("dialModal");
 const dialNumberView = document.getElementById("dialNumberView");
 let dialBuf = "";
@@ -463,14 +716,20 @@ document.getElementById("openCodeSearchBtn").onclick = () => {
   const db = Object.values(readDB());
   const match = db.find((x) => x.code === q.trim() || x.phone === q.trim());
   if (match) {
-    openChatWith(match.phone, match.name);
-    switchTab("tab-chats");
+    openMessengerFor({
+      id: match.phone,
+      name: match.name,
+      phone: match.phone,
+      code: match.code,
+      avatar: match.avatar || "",
+      cover: match.cover || "",
+      bio: match.bio || ""
+    }, false);
   } else {
-    alert("এই কোড বা নম্বরে কোনো ইউজার পাওয়া যায়নি।");
+    alert("এই কোড বা নম্বরে কোনো অ্যাকাউন্ট পাওয়া যায়নি।");
   }
 };
 
-// ট্যাব নেভিগেশন
 function switchTab(tabId) {
   document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
   document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === tabId));
