@@ -1,268 +1,447 @@
-require('dotenv').config();
-const express = require('express');
-const http = require('http');
-const { Server } = require('socket.io');
-const mongoose = require('mongoose');
-const cors = require('cors');
-const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
-const path = require('path');
-
-const User = require('./models/User');
-const Message = require('./models/Message');
-const CallLog = require('./models/CallLog');
+const path = require("path");
+const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST'] }
-});
-
-app.use(cors());
-app.use(express.json({ limit: '5mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+const io = new Server(server, { cors: { origin: "*" } });
 
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'rs-voice-call-secret-key-2027';
 
-// MongoDB কানেকশন
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('MongoDB Connected Successfully'))
-  .catch((err) => console.error('MongoDB Connection Error:', err));
+app.use(express.json({ limit: "15mb" }));
+app.use(express.static(path.join(__dirname, "public")));
 
-// ৬-সংখ্যার ইউনিক ফ্যামিলি কোড জেনারেটর
-async function generateUniqueCode() {
-  let code;
-  let exists = true;
-  while (exists) {
-    code = Math.floor(100000 + Math.random() * 900000).toString();
-    exists = await User.exists({ familyCode: code });
+const users = new Map();       // phone -> user record
+const socketsByPhone = new Map(); // phone -> socket.id
+const groups = new Map();      // groupId -> { id, name, ownerPhone, members: [], messages: [] }
+
+function makeUniqueCode() {
+  let code = String(Math.floor(100000 + Math.random() * 900000));
+  while ([...users.values()].some((u) => u.code === code)) {
+    code = String(Math.floor(100000 + Math.random() * 900000));
   }
   return code;
 }
 
-// অথেন্টিকেশন মিডলওয়্যার
-function auth(req, res, next) {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'লগইন করুন।' });
-  try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    return res.status(401).json({ error: 'সেশন শেষ হয়েছে, আবার লগইন করুন।' });
-  }
+function cleanUser(u) {
+  if (!u) return null;
+  const { password, ...safe } = u;
+  return safe;
 }
 
-// ১. রেজিস্ট্রেশন
-app.post('/api/auth/register', async (req, res) => {
-  try {
-    const { name, phone, password, avatar, cover } = req.body;
-    if (!name || !phone || !password) {
-      return res.status(400).json({ error: 'নাম, নাম্বার ও পাসওয়ার্ড দিতে হবে।' });
-    }
-    const existing = await User.findOne({ phone });
-    if (existing) {
-      return res.status(400).json({ error: 'এই নাম্বার দিয়ে আগেই অ্যাকাউন্ট খোলা হয়েছে।' });
-    }
-    const hash = await bcrypt.hash(password, 10);
-    const familyCode = await generateUniqueCode();
-    const user = await User.create({
-      name,
-      phone,
-      password: hash,
-      familyCode,
-      avatar: avatar || '',
-      cover: cover || ''
+function broadcastGroupsToUser(phone) {
+  const sockId = socketsByPhone.get(phone);
+  if (!sockId) return;
+  const userGroups = [...groups.values()].filter((g) => g.members.includes(phone));
+  io.to(sockId).emit("groups:sync", userGroups);
+}
+
+app.post("/api/register", (req, res) => {
+  const { name, phone, password, referredBy } = req.body || {};
+  const n = (name || "").trim();
+  const p = (phone || "").trim();
+  const pw = (password || "").trim();
+
+  if (!n || !p || !pw) {
+    return res.status(400).json({
+      error: "নাম, ফোন নম্বর ও পাসওয়ার্ড সবগুলো পূরণ করতে হবে। (উদাহরণ: নাম: করিম, নম্বর: 01711000000)"
     });
-    const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({
-      token,
-      user: {
-        _id: user._id, name: user.name, phone: user.phone,
-        familyCode: user.familyCode, avatar: user.avatar,
-        cover: user.cover, bio: user.bio, privacy: user.privacy
-      }
+  }
+  if (users.has(p)) {
+    return res.status(409).json({
+      error: `এই নম্বর (${p}) দিয়ে আগেই অ্যাকাউন্ট খোলা আছে। লগইন ট্যাব থেকে লগইন করুন।`
     });
-  } catch (e) {
-    res.status(500).json({ error: 'সার্ভারে সমস্যা হয়েছে।' });
   }
+
+  const record = {
+    name: n,
+    phone: p,
+    password: pw,
+    code: makeUniqueCode(),
+    referredBy: (referredBy || "").trim(),
+    bio: "",
+    avatar: "",
+    cover: "",
+    friends: [],
+    incomingRequests: [],
+    outgoingRequests: [],
+    messages: {}
+  };
+
+  users.set(p, record);
+  return res.json({ user: cleanUser(record) });
 });
 
-// ২. লগইন
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const { phone, password } = req.body;
-    const user = await User.findOne({ phone });
-    if (!user) return res.status(400).json({ error: 'এই নাম্বারে কোনো অ্যাকাউন্ট পাওয়া যায়নি।' });
-    const ok = await bcrypt.compare(password, user.password);
-    if (!ok) return res.status(400).json({ error: 'পাসওয়ার্ড ভুল হয়েছে।' });
-    const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({
-      token,
-      user: {
-        _id: user._id, name: user.name, phone: user.phone,
-        familyCode: user.familyCode, avatar: user.avatar,
-        cover: user.cover, bio: user.bio, privacy: user.privacy
-      }
+app.post("/api/login", (req, res) => {
+  const { phone, password } = req.body || {};
+  const u = users.get((phone || "").trim());
+  if (!u || u.password !== (password || "").trim()) {
+    return res.status(401).json({
+      error: "ফোন নম্বর বা পাসওয়ার্ড মেলেনি। সঠিক নম্বর ও পাসওয়ার্ড দিয়ে চেষ্টা করুন।"
     });
-  } catch {
-    res.status(500).json({ error: 'লগইন করা যায়নি।' });
   }
+  return res.json({ user: cleanUser(u) });
 });
 
-// ৩. নিজের প্রোফাইল ও ফ্রেন্ড লিস্ট
-app.get('/api/me', auth, async (req, res) => {
-  const user = await User.findById(req.user.id)
-    .select('-password')
-    .populate('friends', 'name phone familyCode avatar cover bio online lastSeen privacy');
-  res.json(user);
-});
-
-// ৪. প্রোফাইল আপডেট (ছবি, কভার, প্রাইভেসি)
-app.put('/api/me', auth, async (req, res) => {
-  const { name, avatar, cover, bio, privacy } = req.body;
-  const user = await User.findByIdAndUpdate(
-    req.user.id,
-    { $set: { name, avatar, cover, bio, privacy } },
-    { new: true }
-  ).select('-password');
-  res.json(user);
-});
-
-// ৫. ৬-সংখ্যার কোড দিয়ে সার্চ (কঠোর ভ্যালিডেশনসহ)
-app.get('/api/users/search', auth, async (req, res) => {
-  const code = (req.query.code || '').trim();
-  if (!/^\d{6}$/.test(code)) {
-    return res.status(400).json({ error: 'আপনি ভুল কোড দিছেন, দয়া করে ভালো করে ৬ সংখ্যার কোড দেন।' });
+app.get("/api/search", (req, res) => {
+  const q = (req.query.q || "").trim();
+  if (!q) {
+    return res.status(400).json({
+      error: "সার্চ বক্স খালি। ফোন নম্বর বা ৬ ডিজিটের কোড লিখুন (উদাহরণ: 01711000000 বা 482910)।"
+    });
   }
-  const found = await User.findOne({ familyCode: code }).select('name phone familyCode avatar cover bio online privacy');
-  if (!found || found._id.toString() === req.user.id) {
-    return res.status(404).json({ error: 'কোডটা ভুল, আপনি সঠিক কোড দেন।' });
+  const found = [...users.values()].find((u) => u.phone === q || u.code === q);
+  if (!found) {
+    return res.status(404).json({
+      error: `"${q}" নম্বর বা কোডে কোনো রেজিস্টার্ড ইউজার পাওয়া যায়নি। ইউজার আগে রেজিস্ট্রেশন করেছে কি না যাচাই করুন।`
+    });
   }
-  res.json(found);
+  return res.json({ user: cleanUser(found) });
 });
 
-// ৬. ফ্রেন্ড অ্যাড করা
-app.post('/api/friends/add', auth, async (req, res) => {
-  const { friendId } = req.body;
-  await User.findByIdAndUpdate(req.user.id, { $addToSet: { friends: friendId } });
-  await User.findByIdAndUpdate(friendId, { $addToSet: { friends: req.user.id } });
-  const friend = await User.findById(friendId).select('name phone familyCode avatar cover bio online privacy');
-  res.json(friend);
-});
-
-// ৭. মেসেজ হিস্টোরি লোড
-app.get('/api/messages/:friendId', auth, async (req, res) => {
-  const fid = req.params.friendId;
-  const msgs = await Message.find({
-    $or: [
-      { from: req.user.id, to: fid },
-      { from: fid, to: req.user.id }
-    ]
-  }).sort({ createdAt: 1 }).limit(200);
-  res.json(msgs);
-});
-
-// ৮. কল লগ লোড
-app.get('/api/calls', auth, async (req, res) => {
-  const logs = await CallLog.find({
-    $or: [{ caller: req.user.id }, { receiver: req.user.id }]
-  })
-    .sort({ createdAt: -1 })
-    .limit(50)
-    .populate('caller', 'name avatar familyCode')
-    .populate('receiver', 'name avatar familyCode');
-  res.json(logs);
-});
-
-// Socket.io অনলাইন ইউজার ম্যাপ
-const onlineUsers = new Map();
-
-io.on('connection', (socket) => {
-  let currentUserId = null;
-
-  socket.on('register-socket', async (userId) => {
-    currentUserId = userId;
-    onlineUsers.set(userId, socket.id);
-    await User.findByIdAndUpdate(userId, { online: true });
-    io.emit('user-status', { userId, online: true });
-
-    // অফলাইনে থাকা মেসেজগুলো ডেলিভার্ড (২টি চিহ্ন) করে দেওয়া
-    await Message.updateMany({ to: userId, status: 'sent' }, { status: 'delivered' });
+io.on("connection", (socket) => {
+  socket.on("auth:registerSocket", (phone) => {
+    if (!phone || !users.has(phone)) return;
+    socket.data.phone = phone;
+    socketsByPhone.set(phone, socket.id);
+    const u = users.get(phone);
+    socket.emit("user:sync", cleanUser(u));
+    broadcastGroupsToUser(phone);
   });
 
-  // টাইপিং ইন্ডিকেটর
-  socket.on('typing', ({ from, to, name }) => {
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) io.to(targetSocket).emit('typing', { from, name });
-  });
-
-  // মেসেজ পাঠানো (১টি বা ২টি চিহ্ন লজিক)
-  socket.on('send-message', async ({ from, to, text, image, bubbleColor }) => {
-    const isReceiverOnline = onlineUsers.has(to);
-    const status = isReceiverOnline ? 'delivered' : 'sent';
-    const msg = await Message.create({ from, to, text, image, bubbleColor, status });
-    socket.emit('message-saved', msg);
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) {
-      io.to(targetSocket).emit('new-message', msg);
+  // প্রোফাইল ও কভার সেভ (স্পষ্ট সাফল্য বা ব্যর্থতার কারণসহ)
+  socket.on("profile:save", ({ phone, name, bio, avatar, cover }) => {
+    const u = users.get(phone);
+    if (!u) {
+      socket.emit("profile:result", {
+        ok: false,
+        reason: "অ্যাকাউন্ট সেশন খুঁজে পাওয়া যায়নি। আবার লগইন করে চেষ্টা করুন।"
+      });
+      return;
     }
-  });
-
-  // মেসেজ সিন (৩য় ধাপ: অ্যানিমেটেড আইকন)
-  socket.on('mark-seen', async ({ from, to }) => {
-    await Message.updateMany({ from, to, status: { $ne: 'seen' } }, { status: 'seen' });
-    const senderSocket = onlineUsers.get(from);
-    if (senderSocket) {
-      io.to(senderSocket).emit('messages-seen', { by: to });
+    if (!name || !name.trim()) {
+      socket.emit("profile:result", {
+        ok: false,
+        reason: "নাম খালি রাখা যাবে না। (উদাহরণ: অন্তত ২ অক্ষরের নাম দিন, যেমন 'রানা')।"
+      });
+      return;
     }
-  });
-
-  // WebRTC অডিও / ভিডিও / স্ক্রিন শেয়ার সিগন্যালিং
-  socket.on('call-user', ({ to, fromUser, offer, callType }) => {
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) {
-      io.to(targetSocket).emit('incoming-call', { fromUser, offer, callType });
-    } else {
-      socket.emit('call-failed', { error: 'তিনি এখন অফলাইনে আছেন।' });
+    if (avatar && avatar.length > 9000000) {
+      socket.emit("profile:result", {
+        ok: false,
+        reason: "প্রোফাইল ছবির ফাইল সাইজ অনেক বড়। ছোট সাইজের ছবি (২-৩ MB-এর কম) সিলেক্ট করুন।"
+      });
+      return;
     }
+    if (cover && cover.length > 9000000) {
+      socket.emit("profile:result", {
+        ok: false,
+        reason: "কভার ছবির ফাইল সাইজ অনেক বড়। ছোট সাইজের কভার ছবি সিলেক্ট করুন।"
+      });
+      return;
+    }
+
+    u.name = name.trim();
+    u.bio = (bio || "").trim();
+    if (typeof avatar === "string" && avatar) u.avatar = avatar;
+    if (typeof cover === "string" && cover) u.cover = cover;
+
+    socket.emit("user:sync", cleanUser(u));
+    socket.emit("profile:result", {
+      ok: true,
+      message: "প্রোফাইল তথ্য, ছবি ও কভার সফলভাবে সেভ হয়েছে।"
+    });
   });
 
-  socket.on('answer-call', ({ to, answer }) => {
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) io.to(targetSocket).emit('call-answered', { answer });
-  });
+  // ফ্রেন্ড রিকোয়েস্ট পাঠানো + নোটিফিকেশন সাউন্ড
+  socket.on("friend:sendReq", ({ fromPhone, targetPhone }) => {
+    const fromUser = users.get(fromPhone);
+    const toUser = users.get(targetPhone);
 
-  socket.on('ice-candidate', ({ to, candidate }) => {
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) io.to(targetSocket).emit('ice-candidate', { candidate });
-  });
+    if (!fromUser || !toUser) {
+      socket.emit("system:alert", {
+        type: "error",
+        text: "রিকোয়েস্ট পাঠানো যায়নি: প্রেরক বা প্রাপক অ্যাকাউন্ট পাওয়া যায়নি।"
+      });
+      return;
+    }
+    if (fromPhone === targetPhone) {
+      socket.emit("system:alert", {
+        type: "error",
+        text: "নিজের নম্বরে ফ্রেন্ড রিকোয়েস্ট পাঠানো যায় না। অন্য ইউজারের নম্বর বা কোড দিন।"
+      });
+      return;
+    }
+    if (fromUser.friends.includes(targetPhone)) {
+      socket.emit("system:alert", {
+        type: "info",
+        text: `${toUser.name} (${targetPhone}) ইতিমধ্যে আপনার ফ্রেন্ড লিস্টে আছেন।`
+      });
+      return;
+    }
 
-  socket.on('end-call', async ({ to, callerId, receiverId, callType, durationSec }) => {
-    const targetSocket = onlineUsers.get(to);
-    if (targetSocket) io.to(targetSocket).emit('call-ended');
-    if (callerId && receiverId) {
-      await CallLog.create({
-        caller: callerId,
-        receiver: receiverId,
-        type: callType || 'audio',
-        durationSec: durationSec || 0,
-        status: durationSec > 0 ? 'completed' : 'missed'
+    if (!fromUser.outgoingRequests.includes(targetPhone)) {
+      fromUser.outgoingRequests.push(targetPhone);
+    }
+    if (!toUser.incomingRequests.includes(fromPhone)) {
+      toUser.incomingRequests.push(fromPhone);
+    }
+
+    socket.emit("user:sync", cleanUser(fromUser));
+    socket.emit("system:alert", {
+      type: "success",
+      sound: "notify",
+      text: `${toUser.name} (${targetPhone})-এর কাছে ফ্রেন্ড রিকোয়েস্ট পাঠানো হয়েছে।`
+    });
+
+    const targetSock = socketsByPhone.get(targetPhone);
+    if (targetSock) {
+      io.to(targetSock).emit("user:sync", cleanUser(toUser));
+      io.to(targetSock).emit("system:alert", {
+        type: "notify",
+        sound: "notify",
+        text: `নতুন ফ্রেন্ড রিকোয়েস্ট: ${fromUser.name} (${fromPhone}) আপনাকে যুক্ত করতে চায়।`
       });
     }
   });
 
-  socket.on('disconnect', async () => {
-    if (currentUserId) {
-      onlineUsers.delete(currentUserId);
-      await User.findByIdAndUpdate(currentUserId, { online: false, lastSeen: new Date() });
-      io.emit('user-status', { userId: currentUserId, online: false });
+  // ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট বা রিজেক্ট
+  socket.on("friend:decideReq", ({ myPhone, requesterPhone, accept }) => {
+    const me = users.get(myPhone);
+    const reqUser = users.get(requesterPhone);
+    if (!me || !reqUser) return;
+
+    me.incomingRequests = me.incomingRequests.filter((p) => p !== requesterPhone);
+    reqUser.outgoingRequests = reqUser.outgoingRequests.filter((p) => p !== myPhone);
+
+    if (accept) {
+      if (!me.friends.includes(requesterPhone)) me.friends.push(requesterPhone);
+      if (!reqUser.friends.includes(myPhone)) reqUser.friends.push(myPhone);
+    }
+
+    socket.emit("user:sync", cleanUser(me));
+    socket.emit("system:alert", {
+      type: "info",
+      sound: "notify",
+      text: accept
+        ? `${reqUser.name}-এর ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করা হয়েছে। এখন মেসেজ ও কল করতে পারবেন।`
+        : `${reqUser.name}-এর ফ্রেন্ড রিকোয়েস্ট বাতিল করা হয়েছে।`
+    });
+
+    const reqSock = socketsByPhone.get(requesterPhone);
+    if (reqSock) {
+      io.to(reqSock).emit("user:sync", cleanUser(reqUser));
+      io.to(reqSock).emit("system:alert", {
+        type: "notify",
+        sound: "notify",
+        text: accept
+          ? `${me.name} আপনার ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করেছে!`
+          : `${me.name} আপনার ফ্রেন্ড রিকোয়েস্ট গ্রহণ করেনি।`
+      });
+    }
+  });
+
+  // ফ্রেন্ডদের মাঝে মেসেজ + স্টেটাস আপডেট
+  socket.on("msg:send", ({ tempId, fromPhone, toPhone, text }) => {
+    const sender = users.get(fromPhone);
+    const receiver = users.get(toPhone);
+    if (!sender || !receiver) {
+      socket.emit("msg:status", { tempId, toPhone, status: "failed", reason: "ইউজার পাওয়া যায়নি" });
+      return;
+    }
+    if (!sender.friends.includes(toPhone)) {
+      socket.emit("msg:status", {
+        tempId,
+        toPhone,
+        status: "failed",
+        reason: "আগে ফ্রেন্ড রিকোয়েস্ট পাঠিয়ে এক্সেপ্ট করান"
+      });
+      socket.emit("system:alert", {
+        type: "error",
+        text: "মেসেজ যায়নি: আপনারা এখনো ফ্রেন্ড হননি। আগে ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করুন।"
+      });
+      return;
+    }
+
+    const msgId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const time = new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" });
+    const recSock = socketsByPhone.get(toPhone);
+    const initialStatus = recSock ? "delivered" : "sent";
+
+    const msgObj = {
+      id: msgId,
+      tempId,
+      from: fromPhone,
+      fromName: sender.name,
+      to: toPhone,
+      text,
+      time,
+      status: initialStatus
+    };
+
+    if (!sender.messages[toPhone]) sender.messages[toPhone] = [];
+    if (!receiver.messages[fromPhone]) receiver.messages[fromPhone] = [];
+    sender.messages[toPhone].push(msgObj);
+    receiver.messages[fromPhone].push(msgObj);
+
+    socket.emit("msg:delivered", { peerPhone: toPhone, msg: msgObj });
+
+    if (recSock) {
+      io.to(recSock).emit("msg:incoming", { peerPhone: fromPhone, msg: msgObj });
+      io.to(recSock).emit("system:alert", {
+        type: "notify",
+        sound: "notify",
+        text: `${sender.name} মেসেজ পাঠিয়েছেন: ${text}`
+      });
+    }
+  });
+
+  // মেসেজ সিন মার্ক
+  socket.on("msg:seen", ({ myPhone, peerPhone, msgIds }) => {
+    const me = users.get(myPhone);
+    const peer = users.get(peerPhone);
+    if (!me || !peer) return;
+
+    const myList = me.messages[peerPhone] || [];
+    myList.forEach((m) => {
+      if (!msgIds || msgIds.includes(m.id)) m.status = "seen";
+    });
+
+    const peerList = peer.messages[myPhone] || [];
+    peerList.forEach((m) => {
+      if (!msgIds || msgIds.includes(m.id)) m.status = "seen";
+    });
+
+    const peerSock = socketsByPhone.get(peerPhone);
+    if (peerSock) {
+      io.to(peerSock).emit("msg:seenUpdate", { peerPhone: myPhone, msgIds });
+    }
+  });
+
+  // গ্রুপ তৈরি ও গ্রুপ মেসেজ
+  socket.on("group:create", ({ ownerPhone, name, memberPhones }) => {
+    const gName = (name || "").trim();
+    if (!ownerPhone || !gName) {
+      socket.emit("system:alert", {
+        type: "error",
+        text: "গ্রুপ তৈরি হয়নি: গ্রুপের নাম দিতে হবে (উদাহরণ: ফ্যামিলি গ্রুপ)।"
+      });
+      return;
+    }
+    const gId = `grp_${Date.now()}`;
+    const uniqueMembers = [...new Set([ownerPhone, ...(memberPhones || [])])].filter((p) => users.has(p));
+    const grp = {
+      id: gId,
+      name: gName,
+      ownerPhone,
+      members: uniqueMembers,
+      messages: []
+    };
+    groups.set(gId, grp);
+    uniqueMembers.forEach((mPhone) => broadcastGroupsToUser(mPhone));
+    socket.emit("system:alert", {
+      type: "success",
+      sound: "notify",
+      text: `গ্রুপ "${gName}" তৈরি হয়েছে।`
+    });
+  });
+
+  socket.on("group:msg", ({ groupId, fromPhone, text }) => {
+    const grp = groups.get(groupId);
+    const sender = users.get(fromPhone);
+    if (!grp || !sender || !grp.members.includes(fromPhone)) return;
+
+    const msgObj = {
+      id: `gm_${Date.now()}`,
+      from: fromPhone,
+      fromName: sender.name,
+      text,
+      time: new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit" }),
+      status: "sent"
+    };
+    grp.messages.push(msgObj);
+    grp.members.forEach((mPhone) => {
+      const sid = socketsByPhone.get(mPhone);
+      if (sid) io.to(sid).emit("group:msgNew", { groupId, msg: msgObj });
+    });
+  });
+
+  // ১-টু-১ কল / ভিডিও কল সিগন্যালিং
+  socket.on("call:start", ({ fromPhone, toPhone, callType, offer }) => {
+    const sender = users.get(fromPhone);
+    const receiver = users.get(toPhone);
+    if (!sender || !receiver) return;
+
+    if (!sender.friends.includes(toPhone)) {
+      socket.emit("system:alert", {
+        type: "error",
+        text: "কল করা যায়নি: আগে ফ্রেন্ড রিকোয়েস্ট এক্সেপ্ট করান।"
+      });
+      return;
+    }
+
+    const recSock = socketsByPhone.get(toPhone);
+    if (!recSock) {
+      socket.emit("system:alert", {
+        type: "info",
+        text: `${receiver.name} (${toPhone}) এখন অফলাইনে আছেন। অনলাইনে এলে কল করতে পারবেন।`
+      });
+      return;
+    }
+
+    io.to(recSock).emit("call:ringing", {
+      fromPhone,
+      fromName: sender.name,
+      callType,
+      offer
+    });
+  });
+
+  socket.on("call:accept", ({ toPhone, answer }) => {
+    const targetSock = socketsByPhone.get(toPhone);
+    if (targetSock) io.to(targetSock).emit("call:accepted", { answer });
+  });
+
+  socket.on("call:ice", ({ toPhone, candidate }) => {
+    const targetSock = socketsByPhone.get(toPhone);
+    if (targetSock) io.to(targetSock).emit("call:ice", { candidate });
+  });
+
+  socket.on("call:end", ({ toPhone }) => {
+    const targetSock = socketsByPhone.get(toPhone);
+    if (targetSock) io.to(targetSock).emit("call:ended");
+  });
+
+  // গ্রুপ কল / ভয়েস / স্ক্রিন শেয়ার সিগন্যালিং
+  socket.on("group:callSignal", ({ groupId, fromPhone, mode, signalType, payload }) => {
+    const grp = groups.get(groupId);
+    const sender = users.get(fromPhone);
+    if (!grp || !sender) return;
+
+    grp.members.forEach((mPhone) => {
+      if (mPhone === fromPhone) return;
+      const sid = socketsByPhone.get(mPhone);
+      if (sid) {
+        io.to(sid).emit("group:callSignal", {
+          groupId,
+          fromPhone,
+          fromName: sender.name,
+          mode,
+          signalType,
+          payload
+        });
+      }
+    });
+  });
+
+  socket.on("disconnect", () => {
+    if (socket.data.phone) {
+      socketsByPhone.delete(socket.data.phone);
     }
   });
 });
 
-app.get('/*splat', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+server.listen(PORT, () => {
+  console.log(`RS Voice Call running on port ${PORT}`);
 });
-
-server.listen(PORT, () => console.log(`RS Voice Call running on port ${PORT}`));
